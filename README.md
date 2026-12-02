@@ -108,4 +108,4 @@ Follow Me collega un dispositivo, un sensore e un codec. L'intervallo va da 60 a
 
 ## Cosa non c'è ancora
 
-Interfaccia completa, PWA e la guida di installazione dettagliata per Raspberry e Termux. L'analisi dei frame catturati arriva con la guida di cattura.
+Interfaccia completa, PWA e la guida di installazione dettagliata per Raspberry e Termux. I frame catturati si analizzano con `uv run python tools/analyze_frames.py` o `POST /api/codecs/analyze`. La procedura è in `docs/IFEEL_CAPTURE_GUIDE.md`. Il file `tools/fixtures/captures.jsonl` è sintetico.
