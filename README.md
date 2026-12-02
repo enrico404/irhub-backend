@@ -78,6 +78,8 @@ Il tick IR della libreria è **32,84 µs**, non il valore approssimato 30,45. La
 
 Quando `ACCESS_TOKEN` è impostato, le API dei dispositivi richiedono `Authorization: Bearer <token>`. Il WebSocket è `/api/ws?token=<token>`. La password Wi-Fi, se il provisioning è acceso, non viene scritta nel database né nel log.
 
+Un telecomando si aggiunge a un dispositivo già salvato. L'apprendimento dura al massimo 60 secondi (30 di default) e si può annullare. Mentre un dispositivo impara o trasmette, un secondo comando riceve `errors.device.busy`. L'importazione di più di 200 codici è rifiutata e un file con un frame non valido non salva nulla. L'interfaccia può contare i secondi da sola: l'evento `learn.started` contiene `timeout_seconds`.
+
 ## Test
 
 ```powershell
@@ -98,4 +100,4 @@ Verifica fatta il 2 dicembre 2026, versione `pydantic-core` 2.50.5.
 
 ## Cosa non c'è ancora
 
-Codici IR imparati dal telecomando, sensori, routine, Follow Me, interfaccia completa, PWA e la guida di installazione dettagliata per Raspberry e Termux. I dispositivi si possono già scoprire, aggiungere da IP, rinominare, provare e cancellare. Il formato reale del frame I FEEL non è ancora noto e non viene inventato.
+Sensori, routine, Follow Me, interfaccia completa, PWA e la guida di installazione dettagliata per Raspberry e Termux. Dispositivi e codici IR si possono già scoprire, imparare, inviare, importare ed esportare. Il formato reale del frame I FEEL non è ancora noto e non viene inventato.
