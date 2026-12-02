@@ -4,6 +4,7 @@ from pydantic import BaseModel
 from app.api.devices import require_access
 from app.domain.records import CodecType, FollowMeMode, FollowMeProfile
 from app.services.follow_me import FollowMeEngine, FollowMeStatus
+from app.services.frame_analysis import analyze_frames, parse_frame_hex
 
 router = APIRouter(dependencies=[Depends(require_access)])
 
@@ -57,6 +58,24 @@ class StatusResponse(BaseModel):
     detail: str | None
 
 
+class CaptureBody(BaseModel):
+    label: str | None = None
+    hex: str
+    pulses_us: list[int] | None = None
+
+
+class AnalyzeBody(BaseModel):
+    frames: list[CaptureBody]
+
+
+class AnalyzeResponse(BaseModel):
+    total: int
+    checksum_matches: dict[str, int]
+    consistent: list[str]
+    varying_indexes: list[int]
+    pulse_matches: int | None
+
+
 def _engine(request: Request) -> FollowMeEngine:
     service: FollowMeEngine = request.app.state.follow_me
     return service
@@ -100,6 +119,20 @@ def enable_profile(profile_id: str, request: Request) -> ProfileResponse:
 @router.post("/follow-me/{profile_id}/disable")
 def disable_profile(profile_id: str, request: Request) -> ProfileResponse:
     return _profile(_engine(request).set_enabled(profile_id, False))
+
+
+@router.post("/codecs/analyze")
+def analyze_captures(body: AnalyzeBody) -> AnalyzeResponse:
+    frames = [parse_frame_hex(item.hex) for item in body.frames]
+    pulses = [None if item.pulses_us is None else tuple(item.pulses_us) for item in body.frames]
+    report = analyze_frames(frames, pulses)
+    return AnalyzeResponse(
+        total=report.total,
+        checksum_matches=report.checksum_matches,
+        consistent=report.consistent,
+        varying_indexes=report.varying_indexes,
+        pulse_matches=report.pulse_matches,
+    )
 
 
 @router.get("/follow-me/status")

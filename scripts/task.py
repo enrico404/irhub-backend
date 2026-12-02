@@ -58,8 +58,8 @@ def test() -> None:
 
 
 def lint() -> None:
-    run(["uv", "run", "ruff", "check", "app", "tests", "scripts"])
-    run(["uv", "run", "ruff", "format", "--check", "app", "tests", "scripts"])
+    run(["uv", "run", "ruff", "check", "app", "tests", "scripts", "tools"])
+    run(["uv", "run", "ruff", "format", "--check", "app", "tests", "scripts", "tools"])
     run(["uv", "run", "mypy"])
 
 
