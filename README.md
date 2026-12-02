@@ -106,6 +106,10 @@ Un sensore `push` o `manual` manda la temperatura a `POST /api/sensors/{id}/read
 
 Follow Me collega un dispositivo, un sensore e un codec. L'intervallo va da 60 a 600 secondi (180 di default). Una lettura più vecchia di `stale_after_seconds` (900 di default) mette il profilo in `degraded`: si smette di inviare, oppure si manda una sola volta il codice di spegnimento indicato. Fuori dall'intervallo −10…50 °C non parte nessun frame di temperatura. Tra due frame infrarossi passano almeno 20 secondi. Su un dispositivo può essere attivo un solo profilo. `dry_run` prepara il frame senza trasmetterlo. Il codec `lookup_table` sceglie il frame appreso più vicino, entro la tolleranza. Il codec `protocol` di questo progetto è sintetico: scala, offset e checksum a somma. Non è il protocollo di una marca. Il frame I FEEL reale non è noto e non viene inventato.
 
+## Sicurezza
+
+Il server ascolta `127.0.0.1`. `0.0.0.0` e `::` sono rifiutati se `ALLOW_PUBLIC_BIND` non è `1`. Senza token l'API è aperta a chi raggiunge quel processo: il log lo segnala all'avvio. La password Wi-Fi non viene salvata né scritta nei log, e il provisioning resta spento. L'import di codici si ferma sopra i 200. Gli URL dei sensori accettano solo `http` e `https`. Il token del WebSocket sta nella query perché il browser non può mandare `Authorization` sull'apertura: va bene solo in locale. I frame infrarossi di Follow Me rispettano i 20 secondi di distanza.
+
 ## Cosa non c'è ancora
 
-Interfaccia completa, PWA e la guida di installazione dettagliata per Raspberry e Termux. I frame catturati si analizzano con `uv run python tools/analyze_frames.py` o `POST /api/codecs/analyze`. La procedura è in `docs/IFEEL_CAPTURE_GUIDE.md`. Il file `tools/fixtures/captures.jsonl` è sintetico.
+PWA, servizio dei file frontend dallo stesso processo e la guida di installazione da copiare su Raspberry e Termux. Lo schema è in `docs/ARCHITECTURE.md`. I frame catturati si analizzano con `uv run python tools/analyze_frames.py` o `POST /api/codecs/analyze`. La procedura è in `docs/IFEEL_CAPTURE_GUIDE.md`. Il file `tools/fixtures/captures.jsonl` è sintetico. Restano fuori RM Pro, radio, prese, cloud BroadLink, più utenti, trigger di routine sul sensore e notifiche.
