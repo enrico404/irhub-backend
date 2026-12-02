@@ -1,0 +1,59 @@
+[project]
+name = "irhub-backend"
+version = "0.1.0"
+description = "Local API for BroadLink RM3 mini and RM4 mini remotes."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "broadlink>=0.19.0",
+    "fastapi>=0.165.0",
+    "python-dotenv>=1.2.4",
+    "uvicorn>=0.55.0",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.6",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = ["-q"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["app", "tests", "scripts"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["app"]
+mypy_path = "."
+warn_unused_configs = true
+
+[tool.coverage.run]
+branch = true
+source = ["app.domain", "app.services"]
+
+[tool.coverage.report]
+fail_under = 85
+show_missing = true
+skip_empty = true
