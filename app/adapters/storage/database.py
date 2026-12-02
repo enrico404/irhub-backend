@@ -1,5 +1,6 @@
 import json
 import sqlite3
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import cast
@@ -46,34 +47,37 @@ class Database:
     def __init__(self, path: str) -> None:
         if path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self._connection = sqlite3.connect(path)
+        self._lock = threading.Lock()
+        self._connection = sqlite3.connect(path, check_same_thread=False)
         self._connection.row_factory = sqlite3.Row
         self._connection.execute("PRAGMA foreign_keys = ON")
         self.migrate()
 
     def close(self) -> None:
-        self._connection.close()
+        with self._lock:
+            self._connection.close()
 
     def migrate(self) -> None:
-        self._connection.execute(
-            "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)"
-        )
-        self._connection.commit()
-        applied = {
-            int(row["version"])
-            for row in self._connection.execute("SELECT version FROM schema_migrations")
-        }
-        for path in sorted(_MIGRATIONS.glob("*.sql")):
-            version = int(path.name.split("_", 1)[0])
-            if version in applied:
-                continue
-            self._connection.executescript(path.read_text(encoding="utf-8"))
+        with self._lock:
             self._connection.execute(
-                "INSERT INTO schema_migrations (version) VALUES (?)",
-                (version,),
+                "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)"
             )
             self._connection.commit()
-        self._connection.execute("PRAGMA foreign_keys = ON")
+            applied = {
+                int(row["version"])
+                for row in self._connection.execute("SELECT version FROM schema_migrations")
+            }
+            for path in sorted(_MIGRATIONS.glob("*.sql")):
+                version = int(path.name.split("_", 1)[0])
+                if version in applied:
+                    continue
+                self._connection.executescript(path.read_text(encoding="utf-8"))
+                self._connection.execute(
+                    "INSERT INTO schema_migrations (version) VALUES (?)",
+                    (version,),
+                )
+                self._connection.commit()
+            self._connection.execute("PRAGMA foreign_keys = ON")
 
     def add_device(self, device: Device) -> None:
         self._execute(
@@ -119,6 +123,10 @@ class Database:
     def get_device(self, device_id: str) -> Device | None:
         row = self._one("SELECT * FROM devices WHERE id = ?", (device_id,))
         return None if row is None else _device(row)
+
+    def list_devices(self) -> list[Device]:
+        rows = self._all("SELECT * FROM devices ORDER BY name, id")
+        return [_device(row) for row in rows]
 
     def delete_device(self, device_id: str) -> None:
         self._execute("DELETE FROM devices WHERE id = ?", (device_id,))
@@ -174,8 +182,7 @@ class Database:
         )
 
     def list_routines(self) -> list[Routine]:
-        rows = self._connection.execute("SELECT * FROM routines ORDER BY name, id").fetchall()
-        return [_routine(row) for row in rows]
+        return [_routine(row) for row in self._all("SELECT * FROM routines ORDER BY name, id")]
 
     def add_trigger(self, trigger: RoutineTrigger) -> None:
         self._execute(
@@ -194,10 +201,10 @@ class Database:
         )
 
     def list_triggers(self, routine_id: str) -> list[RoutineTrigger]:
-        rows = self._connection.execute(
+        rows = self._all(
             "SELECT * FROM routine_triggers WHERE routine_id = ? ORDER BY id",
             (routine_id,),
-        ).fetchall()
+        )
         return [_trigger(row) for row in rows]
 
     def add_step(self, step: RoutineStep) -> None:
@@ -210,10 +217,10 @@ class Database:
         )
 
     def list_steps(self, routine_id: str) -> list[RoutineStep]:
-        rows = self._connection.execute(
+        rows = self._all(
             "SELECT * FROM routine_steps WHERE routine_id = ? ORDER BY position",
             (routine_id,),
-        ).fetchall()
+        )
         return [_step(row) for row in rows]
 
     def add_run(self, run: RoutineRun) -> None:
@@ -226,10 +233,14 @@ class Database:
         )
 
     def list_runs(self, routine_id: str) -> list[RoutineRun]:
-        rows = self._connection.execute(
-            "SELECT * FROM routine_runs WHERE routine_id = ? ORDER BY started_at DESC, id DESC",
+        rows = self._all(
+            """
+            SELECT * FROM routine_runs
+            WHERE routine_id = ?
+            ORDER BY started_at DESC, id DESC
+            """,
             (routine_id,),
-        ).fetchall()
+        )
         return [_run(row) for row in rows]
 
     def add_sensor(self, sensor: Sensor) -> None:
@@ -254,14 +265,14 @@ class Database:
         )
 
     def list_readings(self, sensor_id: str, *, since: datetime) -> list[Reading]:
-        rows = self._connection.execute(
+        rows = self._all(
             """
             SELECT * FROM sensor_readings
             WHERE sensor_id = ? AND recorded_at >= ?
             ORDER BY recorded_at DESC, id DESC
             """,
             (sensor_id, _iso(since)),
-        ).fetchall()
+        )
         return [_reading(row) for row in rows]
 
     def add_codec(self, codec: Codec) -> None:
@@ -316,12 +327,12 @@ class Database:
 
     def list_events(self, *, limit: int, category: str | None = None) -> list[Event]:
         if category is None:
-            rows = self._connection.execute(
+            rows = self._all(
                 "SELECT * FROM event_log ORDER BY logged_at DESC, id DESC LIMIT ?",
                 (limit,),
-            ).fetchall()
+            )
         else:
-            rows = self._connection.execute(
+            rows = self._all(
                 """
                 SELECT * FROM event_log
                 WHERE category = ?
@@ -329,18 +340,25 @@ class Database:
                 LIMIT ?
                 """,
                 (category, limit),
-            ).fetchall()
+            )
         return [_event(row) for row in rows]
 
     def _execute(self, sql: str, params: tuple[object, ...]) -> None:
-        self._connection.execute(sql, params)
-        self._connection.commit()
+        with self._lock:
+            self._connection.execute(sql, params)
+            self._connection.commit()
 
     def _one(self, sql: str, params: tuple[object, ...]) -> sqlite3.Row | None:
-        row = self._connection.execute(sql, params).fetchone()
+        with self._lock:
+            row = self._connection.execute(sql, params).fetchone()
         if row is None:
             return None
         return cast("sqlite3.Row", row)
+
+    def _all(self, sql: str, params: tuple[object, ...] = ()) -> list[sqlite3.Row]:
+        with self._lock:
+            rows = self._connection.execute(sql, params).fetchall()
+        return [cast("sqlite3.Row", row) for row in rows]
 
 
 def _device(row: sqlite3.Row) -> Device:

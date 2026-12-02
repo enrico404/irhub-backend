@@ -2,6 +2,7 @@ import logging
 
 import pytest
 
+from app.adapters.storage import Database
 from app.config import load_settings
 from app.domain.errors import PublicBindError, SettingsError, UnknownDriverError
 from app.domain.settings import settings_from_mapping
@@ -18,6 +19,8 @@ def test_defaults_listen_on_loopback_with_the_fake_driver() -> None:
     assert settings.access_token is None
     assert settings.broadlink_driver == "fake"
     assert settings.log_level == "INFO"
+    assert settings.wifi_provisioning is False
+    assert settings.status_interval_seconds == 30
 
 
 def test_wildcard_ipv4_host_is_refused_without_opt_in() -> None:
@@ -67,6 +70,16 @@ def test_host_and_port_are_stripped() -> None:
 def test_port_must_be_an_integer_between_1_and_65535(port: str) -> None:
     with pytest.raises(SettingsError):
         settings_from_mapping({"PORT": port})
+
+
+@pytest.mark.parametrize("value", ["0", "later"])
+def test_status_interval_must_be_a_positive_integer(value: str) -> None:
+    with pytest.raises(SettingsError, match="STATUS_INTERVAL_SECONDS"):
+        settings_from_mapping({"STATUS_INTERVAL_SECONDS": value})
+
+
+def test_wifi_provisioning_is_enabled_only_by_an_explicit_flag() -> None:
+    assert settings_from_mapping({"WIFI_PROVISIONING": "yes"}).wifi_provisioning is True
 
 
 def test_blank_token_means_unconfigured() -> None:
@@ -144,17 +157,24 @@ def test_serve_starts_uvicorn_on_the_configured_address(monkeypatch) -> None:
     assert captured["host"] == "127.0.0.1"
     assert captured["port"] == 9000
     assert captured["log_level"] == "warning"
+    app = captured["app"]
+    assert hasattr(app, "state")
+    app.state.database.close()
 
 
 def test_create_app_warns_when_the_token_is_missing(caplog: pytest.LogCaptureFixture) -> None:
+    database = Database(":memory:")
     with caplog.at_level(logging.WARNING, logger="irhub"):
-        create_app(settings_from_mapping({}))
+        create_app(settings_from_mapping({}), database=database)
 
     assert "ACCESS_TOKEN" in caplog.text
+    database.close()
 
 
 def test_create_app_stays_quiet_when_the_token_is_set(caplog: pytest.LogCaptureFixture) -> None:
+    database = Database(":memory:")
     with caplog.at_level(logging.WARNING, logger="irhub"):
-        create_app(settings_from_mapping({"ACCESS_TOKEN": "local-secret"}))
+        create_app(settings_from_mapping({"ACCESS_TOKEN": "local-secret"}), database=database)
 
     assert "ACCESS_TOKEN" not in caplog.text
+    database.close()

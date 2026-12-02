@@ -1,27 +1,70 @@
+import asyncio
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 import uvicorn
 from fastapi import FastAPI
 
+from app.adapters.storage import Database
+from app.api.devices import router as devices_router
+from app.api.errors import register_exception_handlers
 from app.api.health import router as health_router
+from app.api.ws import router as ws_router
 from app.config import load_settings
+from app.domain.drivers import DeviceDriver
 from app.domain.settings import Settings
+from app.runtime import EventHub, monitor_devices
+from app.services.devices import DeviceService
 from app.services.drivers import create_driver
 
 logger = logging.getLogger("irhub")
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    *,
+    database: Database | None = None,
+    driver: DeviceDriver | None = None,
+) -> FastAPI:
     resolved = settings if settings is not None else load_settings()
     if resolved.access_token is None:
         logger.warning(
             "ACCESS_TOKEN is not set. The API is open to anyone who can reach it. "
             "Set ACCESS_TOKEN before using the app on a shared network."
         )
-    driver = create_driver(resolved.broadlink_driver)
-    app = FastAPI(title="IRHub", version="0.1.0")
-    app.state.driver = driver
+    selected = driver if driver is not None else create_driver(resolved.broadlink_driver)
+    store = database if database is not None else Database(resolved.database_path)
+    events = EventHub()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        events.bind(asyncio.get_running_loop())
+        stop = asyncio.Event()
+        task = asyncio.create_task(
+            monitor_devices(app.state.devices, resolved.status_interval_seconds, stop)
+        )
+        try:
+            yield
+        finally:
+            stop.set()
+            await task
+
+    app = FastAPI(title="IRHub", version="0.1.0", lifespan=lifespan)
+    app.state.settings = resolved
+    app.state.driver = selected
+    app.state.database = store
+    app.state.events = events
+    app.state.devices = DeviceService(
+        database=store,
+        driver=selected,
+        events=events,
+        wifi_provisioning=resolved.wifi_provisioning,
+    )
+    register_exception_handlers(app)
     app.include_router(health_router, prefix="/api")
+    app.include_router(devices_router, prefix="/api")
+    app.include_router(ws_router, prefix="/api")
     return app
 
 

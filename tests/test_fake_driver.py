@@ -1,32 +1,14 @@
-import pytest
-
+from app.adapters.drivers.broadlink import BroadlinkDriver
 from app.adapters.drivers.fake import FakeDriver
+from app.adapters.storage import Database
 from app.domain.drivers import DeviceDriver
 from app.domain.settings import settings_from_mapping
 from app.main import create_app
 from app.services.drivers import create_driver
 
 
-def test_fake_driver_discovers_nothing() -> None:
+def test_fake_driver_discovers_nothing_until_devices_are_configured() -> None:
     assert FakeDriver().discover() == []
-
-
-@pytest.mark.parametrize(
-    ("method", "args"),
-    [
-        ("hello", ("192.0.2.10",)),
-        ("connect", (object(),)),
-        ("learn", (30.0,)),
-        ("send", (b"\x26",)),
-        ("provision_wifi", ("ssid", "secret", 3)),
-        ("ping", ()),
-    ],
-)
-def test_unset_fake_driver_operations_raise(method: str, args: tuple[object, ...]) -> None:
-    driver = FakeDriver()
-
-    with pytest.raises(NotImplementedError):
-        getattr(driver, method)(*args)
 
 
 def test_fake_driver_matches_the_device_driver_contract() -> None:
@@ -40,19 +22,23 @@ def test_create_driver_returns_the_in_memory_driver() -> None:
     assert driver.discover() == []
 
 
-def test_real_driver_is_not_available_yet() -> None:
-    with pytest.raises(NotImplementedError):
-        create_driver("real")
+def test_real_driver_uses_the_broadlink_library() -> None:
+    assert isinstance(create_driver("real"), BroadlinkDriver)
 
 
 def test_app_starts_with_the_fake_driver() -> None:
-    app = create_app(settings_from_mapping({}))
+    database = Database(":memory:")
+    app = create_app(settings_from_mapping({}), database=database)
 
     assert isinstance(app.state.driver, FakeDriver)
+    database.close()
 
 
-def test_app_does_not_start_when_the_real_driver_is_selected() -> None:
+def test_app_starts_with_the_real_driver_when_selected() -> None:
+    database = Database(":memory:")
     settings = settings_from_mapping({"BROADLINK_DRIVER": "real", "ACCESS_TOKEN": "local-secret"})
 
-    with pytest.raises(NotImplementedError):
-        create_app(settings)
+    app = create_app(settings, database=database)
+
+    assert isinstance(app.state.driver, BroadlinkDriver)
+    database.close()

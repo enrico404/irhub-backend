@@ -17,3 +17,6 @@ def test_python_module_serves_on_the_configured_address(monkeypatch) -> None:
 
     assert captured["host"] == "127.0.0.1"
     assert captured["port"] == 8000
+    app = captured["app"]
+    assert hasattr(app, "state")
+    app.state.database.close()

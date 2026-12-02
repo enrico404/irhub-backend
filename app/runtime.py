@@ -1,0 +1,52 @@
+import asyncio
+import logging
+from collections.abc import Mapping
+from typing import Any
+
+logger = logging.getLogger("irhub")
+
+
+class EventHub:
+    """Fan-out for device, routine, and Follow Me events."""
+
+    def __init__(self) -> None:
+        self._subscribers: list[asyncio.Queue[dict[str, Any]]] = []
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    def bind(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._loop = loop
+
+    def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self._subscribers.append(queue)
+        return queue
+
+    def unsubscribe(self, queue: asyncio.Queue[dict[str, Any]]) -> None:
+        if queue in self._subscribers:
+            self._subscribers.remove(queue)
+
+    def publish(self, event: Mapping[str, Any]) -> None:
+        payload = dict(event)
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            self._deliver(payload)
+            return
+        loop.call_soon_threadsafe(self._deliver, payload)
+
+    def _deliver(self, payload: dict[str, Any]) -> None:
+        for queue in list(self._subscribers):
+            queue.put_nowait(payload)
+
+
+async def monitor_devices(service: Any, interval: float, stop: asyncio.Event) -> None:
+    """Ping saved devices on a fixed interval. The first wait happens immediately."""
+    while True:
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=interval)
+            return
+        except TimeoutError:
+            pass
+        try:
+            await asyncio.to_thread(service.refresh)
+        except Exception:
+            logger.exception("Device status refresh failed")

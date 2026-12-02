@@ -31,6 +31,7 @@ pythonpath = ["."]
 addopts = ["-q"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+markers = ["hardware: needs a BroadLink device on the local network"]
 
 [tool.ruff]
 line-length = 100
@@ -49,6 +50,10 @@ strict = true
 files = ["app", "scripts"]
 mypy_path = "."
 warn_unused_configs = true
+
+[[tool.mypy.overrides]]
+module = ["broadlink"]
+ignore_missing_imports = true
 
 [tool.coverage.run]
 branch = true

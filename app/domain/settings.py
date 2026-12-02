@@ -22,6 +22,8 @@ class Settings:
     access_token: str | None
     broadlink_driver: DriverName
     log_level: str
+    wifi_provisioning: bool
+    status_interval_seconds: int
 
 
 def settings_from_mapping(values: Mapping[str, str]) -> Settings:
@@ -37,6 +39,14 @@ def settings_from_mapping(values: Mapping[str, str]) -> Settings:
         access_token=_parse_token(values.get("ACCESS_TOKEN", "")),
         broadlink_driver=_parse_driver(values.get("BROADLINK_DRIVER", "fake")),
         log_level=_parse_log_level(values.get("LOG_LEVEL", "INFO")),
+        wifi_provisioning=_parse_bool(
+            values.get("WIFI_PROVISIONING", "0"),
+            name="WIFI_PROVISIONING",
+        ),
+        status_interval_seconds=_parse_positive_int(
+            values.get("STATUS_INTERVAL_SECONDS", "30"),
+            name="STATUS_INTERVAL_SECONDS",
+        ),
     )
 
 
@@ -58,6 +68,16 @@ def _parse_host(value: str, *, allow_public_bind: bool) -> str:
             f"Refusing to listen on all interfaces. Set ALLOW_PUBLIC_BIND=1 to allow HOST={host}"
         )
     return host
+
+
+def _parse_positive_int(value: str, *, name: str) -> int:
+    stripped = value.strip()
+    if not stripped.isdigit():
+        raise SettingsError(f"{name} must be a positive integer, got {value!r}")
+    parsed = int(stripped)
+    if parsed < 1:
+        raise SettingsError(f"{name} must be a positive integer, got {value!r}")
+    return parsed
 
 
 def _parse_port(value: str) -> int:
