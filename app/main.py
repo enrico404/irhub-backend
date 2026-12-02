@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -12,9 +13,11 @@ from app.api.devices import router as devices_router
 from app.api.errors import register_exception_handlers
 from app.api.health import router as health_router
 from app.api.remotes import router as remotes_router
+from app.api.routines import router as routines_router
 from app.api.sensors import router as sensors_router
 from app.api.ws import router as ws_router
 from app.config import load_settings
+from app.domain.clock import SystemClock
 from app.domain.drivers import DeviceDriver
 from app.domain.settings import Settings
 from app.runtime import EventHub, monitor_devices
@@ -22,6 +25,7 @@ from app.services.devices import DeviceService
 from app.services.drivers import create_driver
 from app.services.gate import DeviceGate
 from app.services.remotes import RemoteService
+from app.services.scheduler import ProfileFollowMe, Scheduler
 from app.services.sensors import SensorService
 
 logger = logging.getLogger("irhub")
@@ -51,6 +55,7 @@ def create_app(
             monitor_devices(
                 app.state.devices,
                 app.state.sensors,
+                app.state.scheduler,
                 resolved.status_interval_seconds,
                 stop,
             )
@@ -79,6 +84,15 @@ def create_app(
         gate=gate,
         events=events,
     )
+    follow_me = ProfileFollowMe(store)
+    app.state.scheduler = Scheduler(
+        database=store,
+        send=app.state.remotes.send_code,
+        enable=follow_me.enable,
+        disable=follow_me.disable,
+        wait=time.sleep,
+        clock=SystemClock(),
+    )
     app.state.sensors = SensorService(
         database=store,
         http=UrllibJsonClient(),
@@ -90,6 +104,7 @@ def create_app(
     app.include_router(devices_router, prefix="/api")
     app.include_router(remotes_router, prefix="/api")
     app.include_router(sensors_router, prefix="/api")
+    app.include_router(routines_router, prefix="/api")
     app.include_router(ws_router, prefix="/api")
     return app
 

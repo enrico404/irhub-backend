@@ -41,10 +41,11 @@ class EventHub:
 async def monitor_devices(
     devices: Any,
     sensors: Any,
+    scheduler: Any,
     interval: float,
     stop: asyncio.Event,
 ) -> None:
-    """Ping saved devices and drop old sensor readings. The first wait happens immediately."""
+    """Ping devices, drop old readings, and run due routines. The first wait is immediate."""
     while True:
         try:
             await asyncio.wait_for(stop.wait(), timeout=interval)
@@ -59,3 +60,7 @@ async def monitor_devices(
             await asyncio.to_thread(sensors.purge)
         except Exception:
             logger.exception("Sensor retention purge failed")
+        try:
+            await asyncio.to_thread(scheduler.tick)
+        except Exception:
+            logger.exception("Routine tick failed")

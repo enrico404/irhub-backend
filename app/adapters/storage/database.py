@@ -207,6 +207,9 @@ class Database:
             ),
         )
 
+    def delete_routine(self, routine_id: str) -> None:
+        self._execute("DELETE FROM routines WHERE id = ?", (routine_id,))
+
     def list_routines(self) -> list[Routine]:
         return [_routine(row) for row in self._all("SELECT * FROM routines ORDER BY name, id")]
 
@@ -348,6 +351,35 @@ class Database:
                 profile.mode,
                 int(profile.enabled),
             ),
+        )
+
+    def update_profile_enabled(self, profile_id: str, enabled: bool) -> None:
+        self._execute(
+            "UPDATE follow_me_profiles SET enabled = ? WHERE id = ?",
+            (int(enabled), profile_id),
+        )
+
+    def get_slot(self, routine_id: str, trigger_id: str, local_date: str) -> str | None:
+        row = self._one(
+            """
+            SELECT outcome FROM scheduler_slots
+            WHERE routine_id = ? AND trigger_id = ? AND local_date = ?
+            """,
+            (routine_id, trigger_id, local_date),
+        )
+        if row is None:
+            return None
+        return str(row["outcome"])
+
+    def put_slot(self, routine_id: str, trigger_id: str, local_date: str, outcome: str) -> None:
+        self._execute(
+            """
+            INSERT INTO scheduler_slots (routine_id, trigger_id, local_date, outcome)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT (routine_id, trigger_id, local_date)
+            DO UPDATE SET outcome = excluded.outcome
+            """,
+            (routine_id, trigger_id, local_date, outcome),
         )
 
     def get_profile(self, profile_id: str) -> FollowMeProfile | None:

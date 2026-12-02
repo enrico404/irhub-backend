@@ -150,6 +150,15 @@ class CodeNotFound(AppError):
         super().__init__("The code does not exist.")
 
 
+class RoutineNotFound(AppError):
+    status_code = 404
+    code = "routine_not_found"
+    translation_key = "errors.routine.not_found"
+
+    def __init__(self) -> None:
+        super().__init__("The routine does not exist.")
+
+
 class SensorNotFound(AppError):
     status_code = 404
     code = "sensor_not_found"
