@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from app.api.health import router as health_router
 from app.config import load_settings
 from app.domain.settings import Settings
+from app.services.drivers import create_driver
 
 logger = logging.getLogger("irhub")
 
@@ -17,7 +18,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "ACCESS_TOKEN is not set. The API is open to anyone who can reach it. "
             "Set ACCESS_TOKEN before using the app on a shared network."
         )
+    driver = create_driver(resolved.broadlink_driver)
     app = FastAPI(title="IRHub", version="0.1.0")
+    app.state.driver = driver
     app.include_router(health_router, prefix="/api")
     return app
 
