@@ -1,0 +1,464 @@
+import json
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+from typing import cast
+
+from app.domain.records import (
+    Code,
+    Codec,
+    Device,
+    Event,
+    FollowMeProfile,
+    Reading,
+    Remote,
+    Routine,
+    RoutineRun,
+    RoutineStep,
+    RoutineTrigger,
+    Sensor,
+)
+
+_MIGRATIONS = Path(__file__).resolve().parent / "migrations"
+
+
+def _iso(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    return value.isoformat()
+
+
+def _time(value: str | None) -> datetime | None:
+    if value is None:
+        return None
+    return datetime.fromisoformat(value)
+
+
+def _dump(value: object) -> str:
+    return json.dumps(value, separators=(",", ":"), sort_keys=True)
+
+
+def _load(value: str) -> object:
+    return json.loads(value)
+
+
+class Database:
+    def __init__(self, path: str) -> None:
+        if path != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self._connection = sqlite3.connect(path)
+        self._connection.row_factory = sqlite3.Row
+        self._connection.execute("PRAGMA foreign_keys = ON")
+        self.migrate()
+
+    def close(self) -> None:
+        self._connection.close()
+
+    def migrate(self) -> None:
+        self._connection.execute(
+            "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)"
+        )
+        self._connection.commit()
+        applied = {
+            int(row["version"])
+            for row in self._connection.execute("SELECT version FROM schema_migrations")
+        }
+        for path in sorted(_MIGRATIONS.glob("*.sql")):
+            version = int(path.name.split("_", 1)[0])
+            if version in applied:
+                continue
+            self._connection.executescript(path.read_text(encoding="utf-8"))
+            self._connection.execute(
+                "INSERT INTO schema_migrations (version) VALUES (?)",
+                (version,),
+            )
+            self._connection.commit()
+        self._connection.execute("PRAGMA foreign_keys = ON")
+
+    def add_device(self, device: Device) -> None:
+        self._execute(
+            """
+            INSERT INTO devices (
+                id, name, ip, mac, model, devtype, auth_state, last_seen_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                device.id,
+                device.name,
+                device.ip,
+                device.mac,
+                device.model,
+                device.devtype,
+                device.auth_state,
+                _iso(device.last_seen_at),
+                _iso(device.created_at),
+            ),
+        )
+
+    def update_device(self, device: Device) -> None:
+        self._execute(
+            """
+            UPDATE devices
+            SET name = ?, ip = ?, mac = ?, model = ?, devtype = ?, auth_state = ?,
+                last_seen_at = ?, created_at = ?
+            WHERE id = ?
+            """,
+            (
+                device.name,
+                device.ip,
+                device.mac,
+                device.model,
+                device.devtype,
+                device.auth_state,
+                _iso(device.last_seen_at),
+                _iso(device.created_at),
+                device.id,
+            ),
+        )
+
+    def get_device(self, device_id: str) -> Device | None:
+        row = self._one("SELECT * FROM devices WHERE id = ?", (device_id,))
+        return None if row is None else _device(row)
+
+    def delete_device(self, device_id: str) -> None:
+        self._execute("DELETE FROM devices WHERE id = ?", (device_id,))
+
+    def add_remote(self, remote: Remote) -> None:
+        self._execute(
+            "INSERT INTO remotes (id, device_id, name, icon, sort_order) VALUES (?, ?, ?, ?, ?)",
+            (remote.id, remote.device_id, remote.name, remote.icon, remote.sort_order),
+        )
+
+    def get_remote(self, remote_id: str) -> Remote | None:
+        row = self._one("SELECT * FROM remotes WHERE id = ?", (remote_id,))
+        return None if row is None else _remote(row)
+
+    def add_code(self, code: Code) -> None:
+        self._execute(
+            """
+            INSERT INTO codes (
+                id, remote_id, name, frame_hex, pulses_us, label, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                code.id,
+                code.remote_id,
+                code.name,
+                code.frame_hex,
+                _dump(list(code.pulses_us)),
+                code.label,
+                _iso(code.created_at),
+            ),
+        )
+
+    def get_code(self, code_id: str) -> Code | None:
+        row = self._one("SELECT * FROM codes WHERE id = ?", (code_id,))
+        return None if row is None else _code(row)
+
+    def add_routine(self, routine: Routine) -> None:
+        self._execute(
+            """
+            INSERT INTO routines (
+                id, name, enabled, timezone, missed_policy, recover_within_minutes, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                routine.id,
+                routine.name,
+                int(routine.enabled),
+                routine.timezone,
+                routine.missed_policy,
+                routine.recover_within_minutes,
+                _iso(routine.created_at),
+            ),
+        )
+
+    def list_routines(self) -> list[Routine]:
+        rows = self._connection.execute("SELECT * FROM routines ORDER BY name, id").fetchall()
+        return [_routine(row) for row in rows]
+
+    def add_trigger(self, trigger: RoutineTrigger) -> None:
+        self._execute(
+            """
+            INSERT INTO routine_triggers (id, routine_id, type, weekdays, hour, minute)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                trigger.id,
+                trigger.routine_id,
+                trigger.type,
+                _dump(list(trigger.weekdays)),
+                trigger.hour,
+                trigger.minute,
+            ),
+        )
+
+    def list_triggers(self, routine_id: str) -> list[RoutineTrigger]:
+        rows = self._connection.execute(
+            "SELECT * FROM routine_triggers WHERE routine_id = ? ORDER BY id",
+            (routine_id,),
+        ).fetchall()
+        return [_trigger(row) for row in rows]
+
+    def add_step(self, step: RoutineStep) -> None:
+        self._execute(
+            """
+            INSERT INTO routine_steps (id, routine_id, position, type, params)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (step.id, step.routine_id, step.position, step.type, _dump(step.params)),
+        )
+
+    def list_steps(self, routine_id: str) -> list[RoutineStep]:
+        rows = self._connection.execute(
+            "SELECT * FROM routine_steps WHERE routine_id = ? ORDER BY position",
+            (routine_id,),
+        ).fetchall()
+        return [_step(row) for row in rows]
+
+    def add_run(self, run: RoutineRun) -> None:
+        self._execute(
+            """
+            INSERT INTO routine_runs (id, routine_id, started_at, outcome, error_detail)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (run.id, run.routine_id, _iso(run.started_at), run.outcome, run.error_detail),
+        )
+
+    def list_runs(self, routine_id: str) -> list[RoutineRun]:
+        rows = self._connection.execute(
+            "SELECT * FROM routine_runs WHERE routine_id = ? ORDER BY started_at DESC, id DESC",
+            (routine_id,),
+        ).fetchall()
+        return [_run(row) for row in rows]
+
+    def add_sensor(self, sensor: Sensor) -> None:
+        self._execute(
+            "INSERT INTO sensors (id, name, adapter_type, config) VALUES (?, ?, ?, ?)",
+            (sensor.id, sensor.name, sensor.adapter_type, _dump(sensor.config)),
+        )
+
+    def add_reading(self, reading: Reading) -> None:
+        self._execute(
+            """
+            INSERT INTO sensor_readings (id, sensor_id, temperature, humidity, recorded_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                reading.id,
+                reading.sensor_id,
+                reading.temperature_c,
+                reading.humidity_pct,
+                _iso(reading.recorded_at),
+            ),
+        )
+
+    def list_readings(self, sensor_id: str, *, since: datetime) -> list[Reading]:
+        rows = self._connection.execute(
+            """
+            SELECT * FROM sensor_readings
+            WHERE sensor_id = ? AND recorded_at >= ?
+            ORDER BY recorded_at DESC, id DESC
+            """,
+            (sensor_id, _iso(since)),
+        ).fetchall()
+        return [_reading(row) for row in rows]
+
+    def add_codec(self, codec: Codec) -> None:
+        self._execute(
+            "INSERT INTO codecs (id, name, type, config) VALUES (?, ?, ?, ?)",
+            (codec.id, codec.name, codec.type, _dump(codec.config)),
+        )
+
+    def add_profile(self, profile: FollowMeProfile) -> None:
+        self._execute(
+            """
+            INSERT INTO follow_me_profiles (
+                id, name, device_id, sensor_id, codec_id, interval_seconds, stale_after_seconds,
+                temp_min, temp_max, activation_code_id, mode, enabled
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                profile.id,
+                profile.name,
+                profile.device_id,
+                profile.sensor_id,
+                profile.codec_id,
+                profile.interval_seconds,
+                profile.stale_after_seconds,
+                profile.temp_min_c,
+                profile.temp_max_c,
+                profile.activation_code_id,
+                profile.mode,
+                int(profile.enabled),
+            ),
+        )
+
+    def get_profile(self, profile_id: str) -> FollowMeProfile | None:
+        row = self._one("SELECT * FROM follow_me_profiles WHERE id = ?", (profile_id,))
+        return None if row is None else _profile(row)
+
+    def add_event(self, event: Event) -> None:
+        self._execute(
+            """
+            INSERT INTO event_log (id, logged_at, level, category, message, data)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                event.id,
+                _iso(event.logged_at),
+                event.level,
+                event.category,
+                event.message,
+                _dump(event.data),
+            ),
+        )
+
+    def list_events(self, *, limit: int, category: str | None = None) -> list[Event]:
+        if category is None:
+            rows = self._connection.execute(
+                "SELECT * FROM event_log ORDER BY logged_at DESC, id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        else:
+            rows = self._connection.execute(
+                """
+                SELECT * FROM event_log
+                WHERE category = ?
+                ORDER BY logged_at DESC, id DESC
+                LIMIT ?
+                """,
+                (category, limit),
+            ).fetchall()
+        return [_event(row) for row in rows]
+
+    def _execute(self, sql: str, params: tuple[object, ...]) -> None:
+        self._connection.execute(sql, params)
+        self._connection.commit()
+
+    def _one(self, sql: str, params: tuple[object, ...]) -> sqlite3.Row | None:
+        row = self._connection.execute(sql, params).fetchone()
+        if row is None:
+            return None
+        return cast("sqlite3.Row", row)
+
+
+def _device(row: sqlite3.Row) -> Device:
+    return Device(
+        id=row["id"],
+        name=row["name"],
+        ip=row["ip"],
+        mac=row["mac"],
+        model=row["model"],
+        devtype=row["devtype"],
+        auth_state=row["auth_state"],
+        last_seen_at=_time(row["last_seen_at"]),
+        created_at=_time(row["created_at"]),  # type: ignore[arg-type]
+    )
+
+
+def _remote(row: sqlite3.Row) -> Remote:
+    return Remote(
+        id=row["id"],
+        device_id=row["device_id"],
+        name=row["name"],
+        icon=row["icon"],
+        sort_order=row["sort_order"],
+    )
+
+
+def _code(row: sqlite3.Row) -> Code:
+    pulses = _load(row["pulses_us"])
+    return Code(
+        id=row["id"],
+        remote_id=row["remote_id"],
+        name=row["name"],
+        frame_hex=row["frame_hex"],
+        pulses_us=tuple(pulses),  # type: ignore[arg-type]
+        label=row["label"],
+        created_at=_time(row["created_at"]),  # type: ignore[arg-type]
+    )
+
+
+def _routine(row: sqlite3.Row) -> Routine:
+    return Routine(
+        id=row["id"],
+        name=row["name"],
+        enabled=bool(row["enabled"]),
+        timezone=row["timezone"],
+        missed_policy=row["missed_policy"],
+        recover_within_minutes=row["recover_within_minutes"],
+        created_at=_time(row["created_at"]),  # type: ignore[arg-type]
+    )
+
+
+def _trigger(row: sqlite3.Row) -> RoutineTrigger:
+    days = _load(row["weekdays"])
+    return RoutineTrigger(
+        id=row["id"],
+        routine_id=row["routine_id"],
+        type=row["type"],
+        weekdays=tuple(days),  # type: ignore[arg-type]
+        hour=row["hour"],
+        minute=row["minute"],
+    )
+
+
+def _step(row: sqlite3.Row) -> RoutineStep:
+    params = _load(row["params"])
+    return RoutineStep(
+        id=row["id"],
+        routine_id=row["routine_id"],
+        position=row["position"],
+        type=row["type"],
+        params=params,  # type: ignore[arg-type]
+    )
+
+
+def _run(row: sqlite3.Row) -> RoutineRun:
+    return RoutineRun(
+        id=row["id"],
+        routine_id=row["routine_id"],
+        started_at=_time(row["started_at"]),  # type: ignore[arg-type]
+        outcome=row["outcome"],
+        error_detail=row["error_detail"],
+    )
+
+
+def _reading(row: sqlite3.Row) -> Reading:
+    return Reading(
+        id=row["id"],
+        sensor_id=row["sensor_id"],
+        temperature_c=row["temperature"],
+        humidity_pct=row["humidity"],
+        recorded_at=_time(row["recorded_at"]),  # type: ignore[arg-type]
+    )
+
+
+def _profile(row: sqlite3.Row) -> FollowMeProfile:
+    return FollowMeProfile(
+        id=row["id"],
+        name=row["name"],
+        device_id=row["device_id"],
+        sensor_id=row["sensor_id"],
+        codec_id=row["codec_id"],
+        interval_seconds=row["interval_seconds"],
+        stale_after_seconds=row["stale_after_seconds"],
+        temp_min_c=row["temp_min"],
+        temp_max_c=row["temp_max"],
+        activation_code_id=row["activation_code_id"],
+        mode=row["mode"],
+        enabled=bool(row["enabled"]),
+    )
+
+
+def _event(row: sqlite3.Row) -> Event:
+    data = _load(row["data"])
+    return Event(
+        id=row["id"],
+        logged_at=_time(row["logged_at"]),  # type: ignore[arg-type]
+        level=row["level"],
+        category=row["category"],
+        message=row["message"],
+        data=data,  # type: ignore[arg-type]
+    )
