@@ -1,8 +1,11 @@
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from typing import Any
+from uuid import uuid4
 
 import uvicorn
 from fastapi import FastAPI
@@ -21,6 +24,7 @@ from app.api.ws import router as ws_router
 from app.config import load_settings
 from app.domain.clock import SystemClock
 from app.domain.drivers import DeviceDriver
+from app.domain.records import Event
 from app.domain.settings import Settings
 from app.runtime import EventHub, monitor_devices
 from app.services.devices import DeviceService
@@ -49,6 +53,7 @@ def create_app(
     selected = driver if driver is not None else create_driver(resolved.broadlink_driver)
     store = database if database is not None else Database(resolved.database_path)
     events = EventHub()
+    events.listen(lambda event: _store_event(store, event))
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -125,6 +130,21 @@ def create_app(
     app.include_router(follow_me_router, prefix="/api")
     app.include_router(ws_router, prefix="/api")
     return app
+
+
+def _store_event(database: Database, event: Mapping[str, Any]) -> None:
+    kind = event.get("type")
+    label = kind.strip() if isinstance(kind, str) and kind.strip() else "event"
+    database.add_event(
+        Event(
+            id=uuid4().hex,
+            logged_at=datetime.now(UTC),
+            level="INFO",
+            category=label.split(".", 1)[0],
+            message=label,
+            data={key: value for key, value in event.items() if key != "type"},
+        )
+    )
 
 
 def serve(settings: Settings | None = None) -> None:

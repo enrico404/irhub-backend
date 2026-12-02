@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 logger = logging.getLogger("irhub")
@@ -11,7 +11,11 @@ class EventHub:
 
     def __init__(self) -> None:
         self._subscribers: list[asyncio.Queue[dict[str, Any]]] = []
+        self._listeners: list[Callable[[Mapping[str, Any]], None]] = []
         self._loop: asyncio.AbstractEventLoop | None = None
+
+    def listen(self, listener: Callable[[Mapping[str, Any]], None]) -> None:
+        self._listeners.append(listener)
 
     def bind(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
@@ -27,6 +31,11 @@ class EventHub:
 
     def publish(self, event: Mapping[str, Any]) -> None:
         payload = dict(event)
+        for listener in list(self._listeners):
+            try:
+                listener(payload)
+            except Exception:
+                logger.exception("Event listener failed")
         loop = self._loop
         if loop is None or loop.is_closed():
             self._deliver(payload)
