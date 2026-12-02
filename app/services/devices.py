@@ -1,3 +1,4 @@
+import sqlite3
 from datetime import datetime
 from typing import cast
 from uuid import uuid4
@@ -11,9 +12,10 @@ from app.domain.errors import (
     DeviceLocked,
     DeviceNotFound,
     DeviceUnsupported,
+    ValidationError,
     WifiProvisioningDisabled,
 )
-from app.domain.records import AuthState, Device, DeviceModel
+from app.domain.records import AuthState, Device, DeviceModel, require_ipv4
 from app.runtime import EventHub
 
 
@@ -42,6 +44,7 @@ class DeviceService:
         return list(self._driver.discover(timeout))
 
     def add_device(self, *, ip: str, name: str) -> Device:
+        require_ipv4(ip)
         found = self._driver.hello(ip)
         if found.model == "rm3_mini" or found.model == "rm4_mini":
             model = found.model
@@ -66,7 +69,10 @@ class DeviceService:
             last_seen_at=now,
             created_at=now,
         )
-        self._database.add_device(device)
+        try:
+            self._database.add_device(device)
+        except sqlite3.IntegrityError as exc:
+            raise DeviceAlreadyExists() from exc
         return device
 
     def update_device(self, device_id: str, *, name: str) -> Device:
@@ -92,6 +98,7 @@ class DeviceService:
     def test_connection(self, device_id: str) -> bool:
         device = self._require(device_id)
         try:
+            self._driver.prepare(device.ip, device.mac, device.devtype)
             self._driver.ping(device.mac)
         except AppError:
             return False
@@ -102,14 +109,21 @@ class DeviceService:
         now = self._clock.now()
         for device in self._database.list_devices():
             try:
+                self._driver.prepare(device.ip, device.mac, device.devtype)
                 self._driver.ping(device.mac)
+            except DeviceLocked:
+                state: AuthState = "locked"
+                seen = device.last_seen_at
+                event = {"type": "device.locked", "device_id": device.id}
             except AppError:
-                updated = _copy(device, auth_state="failed", last_seen_at=device.last_seen_at)
+                state = "failed"
+                seen = device.last_seen_at
                 event = {"type": "device.offline", "device_id": device.id}
             else:
-                updated = _copy(device, auth_state="authenticated", last_seen_at=now)
+                state = "authenticated"
+                seen = now
                 event = {"type": "device.online", "device_id": device.id}
-            self._database.update_device(updated)
+            self._database.update_device_status(device.id, auth_state=state, last_seen_at=seen)
             events.append(event)
             self._emit(event)
         return events
@@ -117,6 +131,12 @@ class DeviceService:
     def provision_wifi(self, *, ssid: str, password: str, security: int) -> None:
         if not self._wifi_provisioning:
             raise WifiProvisioningDisabled()
+        if not 1 <= len(ssid) <= 32 or any(ord(char) > 255 for char in ssid):
+            raise ValidationError("errors.wifi.ssid", "Wi-Fi name must be 1 to 32 bytes")
+        if len(password) > 35 or any(ord(char) > 255 for char in password):
+            raise ValidationError("errors.wifi.password", "Wi-Fi password must be at most 35 bytes")
+        if type(security) is not int or not 0 <= security <= 4:
+            raise ValidationError("errors.wifi.security", "Wi-Fi security must be from 0 to 4")
         self._driver.provision_wifi(ssid, password, security)
 
     def _require(self, device_id: str) -> Device:

@@ -14,7 +14,7 @@ def classify_devtype(devtype: int) -> DiscoveredModel:
         if devtype not in models:
             continue
         kind = device_type.__name__
-        if kind == "rmmini":
+        if kind in {"rmmini", "rmminib"}:
             return "rm3_mini"
         if kind == "rm4mini":
             return "rm4_mini"

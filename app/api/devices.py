@@ -1,7 +1,8 @@
 from datetime import datetime
+from math import isfinite
 
 from fastapi import APIRouter, Depends, Request, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.domain.errors import Unauthorized
 from app.domain.records import Device
@@ -21,7 +22,14 @@ router = APIRouter(prefix="/devices", dependencies=[Depends(require_access)])
 
 
 class DiscoverRequest(BaseModel):
-    timeout: float = 5
+    timeout: float = Field(default=5, ge=1, le=30)
+
+    @field_validator("timeout")
+    @classmethod
+    def timeout_is_finite(cls, value: float) -> float:
+        if not isfinite(value):
+            raise ValueError("timeout must be finite")
+        return value
 
 
 class DiscoveredDeviceResponse(BaseModel):
@@ -59,9 +67,9 @@ class ConnectionResponse(BaseModel):
 
 
 class ProvisionRequest(BaseModel):
-    ssid: str = Field(min_length=1)
-    password: str
-    security: int = 3
+    ssid: str = Field(min_length=1, max_length=32)
+    password: str = Field(max_length=35)
+    security: int = Field(default=3, ge=0, le=4)
 
 
 def _service(request: Request) -> DeviceService:

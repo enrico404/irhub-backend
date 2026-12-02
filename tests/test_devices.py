@@ -1,5 +1,6 @@
 import asyncio
 import json
+import threading
 
 import httpx
 import pytest
@@ -15,6 +16,7 @@ from app.domain.errors import (
     DeviceUnreachable,
     DeviceUnsupported,
     LearnTimeout,
+    ValidationError,
     WifiProvisioningDisabled,
 )
 from app.domain.settings import settings_from_mapping
@@ -40,6 +42,7 @@ LOCKED = FakeDevice(
 
 def test_catalog_recognizes_supported_minis_and_rejects_other_products() -> None:
     assert classify_devtype(0x2737) == "rm3_mini"
+    assert classify_devtype(0x5F36) == "rm3_mini"
     assert classify_devtype(0x51DA) == "rm4_mini"
     assert classify_devtype(0x520D) == "rm4_mini"
     assert classify_devtype(0x520B) == "unsupported"
@@ -221,6 +224,101 @@ def test_refresh_marks_a_reachable_device_online() -> None:
     database.close()
 
 
+def test_refresh_keeps_a_rename_and_marks_a_locked_device() -> None:
+    database = Database(":memory:")
+
+    class SlowPing(FakeDriver):
+        def __init__(self) -> None:
+            super().__init__([RM4])
+            self.calls = 0
+            self.started = threading.Event()
+            self.release = threading.Event()
+
+        def ping(self, mac: str) -> None:
+            self.calls += 1
+            if self.calls > 1:
+                self.started.set()
+                assert self.release.wait(2)
+            super().ping(mac)
+
+    driver = SlowPing()
+    service = DeviceService(database=database, driver=driver)
+    device = service.add_device(ip=RM4.ip, name="Soggiorno")
+    worker = threading.Thread(target=service.refresh)
+    worker.start()
+    assert driver.started.wait(2)
+    service.update_device(device.id, name="Camera")
+    driver.release.set()
+    worker.join(2)
+
+    stored = database.get_device(device.id)
+    assert stored is not None
+    assert stored.name == "Camera"
+    assert stored.auth_state == "authenticated"
+
+    def locked(_mac: str) -> None:
+        raise DeviceLocked()
+
+    driver.ping = locked
+    events = service.refresh()
+    stored = database.get_device(device.id)
+    assert stored is not None
+    assert stored.auth_state == "locked"
+    assert stored.name == "Camera"
+    assert events[0]["type"] == "device.locked"
+    database.close()
+
+
+def test_an_invalid_address_never_reaches_the_driver() -> None:
+    service, database, driver = _service()
+
+    with pytest.raises(ValidationError):
+        service.add_device(ip="not-an-ip", name="Rotto")
+
+    assert driver.reachable == {RM4.mac, LOCKED.mac}
+    database.close()
+
+
+def test_a_second_row_with_the_same_mac_is_a_conflict() -> None:
+    service, database, _driver = _service()
+    service.add_device(ip=RM4.ip, name="Soggiorno")
+    service._database.list_devices = lambda: []
+
+    with pytest.raises(DeviceAlreadyExists):
+        service.add_device(ip=RM4.ip, name="Copia")
+    database.close()
+
+
+def test_wifi_inputs_that_do_not_fit_the_packet_are_rejected() -> None:
+    database = Database(":memory:")
+    driver = FakeDriver([RM4])
+    service = DeviceService(database=database, driver=driver, wifi_provisioning=True)
+
+    with pytest.raises(ValidationError):
+        service.provision_wifi(ssid="home", password="x" * 36, security=3)
+    with pytest.raises(ValidationError):
+        service.provision_wifi(ssid="home", password="secret", security=9)
+
+    assert driver.provision_calls == []
+    database.close()
+
+
+def test_prepare_rebuilds_a_saved_device_without_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Generated:
+        host = ("192.168.1.20", 80)
+        is_locked = False
+
+        def auth(self) -> bool:
+            return True
+
+    monkeypatch.setattr("broadlink.gendevice", lambda *_args, **_kwargs: Generated())
+    monkeypatch.setattr("broadlink.ping", lambda *_args, **_kwargs: None)
+    driver = BroadlinkDriver()
+
+    driver.prepare("192.168.1.20", "aa:bb:cc:dd:ee:ff", 0x51DA)
+    driver.ping("aa:bb:cc:dd:ee:ff")
+
+
 def test_unsupported_and_duplicate_devices_are_rejected() -> None:
     plug = FakeDevice(ip="192.168.1.22", mac="01:02:03:04:05:06", devtype=0x520B, name="Pro")
     database = Database(":memory:")
@@ -315,3 +413,54 @@ async def test_websocket_forwards_device_events() -> None:
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
     database.close()
+
+
+@pytest.mark.asyncio
+async def test_websocket_drops_the_subscriber_when_the_client_leaves() -> None:
+    database = Database(":memory:")
+    app = create_app(
+        settings_from_mapping({}),
+        database=database,
+        driver=FakeDriver(),
+    )
+    incoming: asyncio.Queue[dict[str, object]] = asyncio.Queue()
+    outgoing: asyncio.Queue[dict[str, object]] = asyncio.Queue()
+
+    async def receive() -> dict[str, object]:
+        return await incoming.get()
+
+    async def send(message: dict[str, object]) -> None:
+        await outgoing.put(message)
+
+    scope = {
+        "type": "websocket",
+        "asgi": {"version": "3.0", "spec_version": "2.4"},
+        "http_version": "1.1",
+        "scheme": "ws",
+        "path": "/api/ws",
+        "raw_path": b"/api/ws",
+        "query_string": b"",
+        "headers": [],
+        "client": ("127.0.0.1", 123),
+        "server": ("127.0.0.1", 80),
+        "subprotocols": [],
+        "state": {},
+    }
+    task = asyncio.create_task(app(scope, receive, send))
+    await incoming.put({"type": "websocket.connect"})
+    assert (await outgoing.get())["type"] == "websocket.accept"
+    await incoming.put({"type": "websocket.disconnect"})
+    await asyncio.wait_for(task, timeout=1)
+    assert app.state.events._subscribers == []
+    database.close()
+
+
+@pytest.mark.asyncio
+async def test_discovery_rejects_a_non_finite_timeout(api_client: httpx.AsyncClient) -> None:
+    response = await api_client.post(
+        "/api/devices/discover",
+        content='{"timeout": NaN}',
+        headers={"Content-Type": "application/json"},
+    )
+
+    assert response.status_code == 422

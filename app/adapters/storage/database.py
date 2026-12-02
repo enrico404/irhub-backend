@@ -99,6 +99,18 @@ class Database:
             ),
         )
 
+    def update_device_status(
+        self,
+        device_id: str,
+        *,
+        auth_state: str,
+        last_seen_at: datetime | None,
+    ) -> None:
+        self._execute(
+            "UPDATE devices SET auth_state = ?, last_seen_at = ? WHERE id = ?",
+            (auth_state, _iso(last_seen_at), device_id),
+        )
+
     def update_device(self, device: Device) -> None:
         self._execute(
             """

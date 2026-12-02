@@ -1,3 +1,4 @@
+import ipaddress
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
@@ -68,11 +69,22 @@ def _parse_host(value: str, *, allow_public_bind: bool) -> str:
     host = value.strip()
     if not host:
         raise SettingsError("HOST is empty")
-    if host in _PUBLIC_HOSTS and not allow_public_bind:
+    if _is_unspecified(host) and not allow_public_bind:
         raise PublicBindError(
             f"Refusing to listen on all interfaces. Set ALLOW_PUBLIC_BIND=1 to allow HOST={host}"
         )
     return host
+
+
+def _is_unspecified(host: str) -> bool:
+    candidate = host.strip()
+    if candidate.startswith("[") and candidate.endswith("]"):
+        candidate = candidate[1:-1]
+    candidate = candidate.split("%", 1)[0]
+    try:
+        return bool(ipaddress.ip_address(candidate).is_unspecified)
+    except ValueError:
+        return candidate in _PUBLIC_HOSTS
 
 
 def _parse_positive_int(value: str, *, name: str) -> int:

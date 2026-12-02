@@ -29,10 +29,16 @@ class BroadlinkDriver:
 
     def hello(self, ip: str) -> DiscoveredDevice:
         try:
-            device = broadlink.hello(ip)
+            device = broadlink.hello(ip, timeout=3)
         except (OSError, exceptions.BroadlinkException) as exc:
             raise DeviceUnreachable() from exc
         return self._remember(device)
+
+    def prepare(self, ip: str, mac: str, devtype: int) -> None:
+        formatted = _format_mac(mac)
+        if formatted in self._devices:
+            return
+        self._devices[formatted] = broadlink.gendevice(devtype, (ip, 80), formatted)
 
     def connect(self, mac: str) -> None:
         device = self._require(mac)

@@ -93,6 +93,7 @@ class RemoteService:
                 {"type": "learn.started", "remote_id": remote.id, "timeout_seconds": timeout}
             )
             try:
+                self._driver.prepare(device.ip, device.mac, device.devtype)
                 self._driver.connect(device.mac)
                 frame = self._driver.learn(device.mac, timeout)
             except LearnTimeout:
@@ -145,6 +146,7 @@ class RemoteService:
     def _send(self, device: Device, frame: bytes) -> None:
         self._gate.acquire(device.mac)
         try:
+            self._driver.prepare(device.ip, device.mac, device.devtype)
             self._driver.connect(device.mac)
             self._driver.send(device.mac, frame)
         finally:

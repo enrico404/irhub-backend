@@ -57,6 +57,10 @@ def _aware(value: datetime, *, key: str) -> datetime:
     return value
 
 
+def require_ipv4(value: str) -> str:
+    return _ipv4(value)
+
+
 def _ipv4(value: str) -> str:
     parts = value.split(".")
     if len(parts) != 4:

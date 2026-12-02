@@ -51,6 +51,10 @@ class FakeDriver:
             raise DeviceUnreachable()
         return self._view(device)
 
+    def prepare(self, ip: str, mac: str, devtype: int) -> None:
+        del ip, devtype
+        self._by_mac(mac)
+
     def connect(self, mac: str) -> None:
         device = self._by_mac(mac)
         if device.locked:

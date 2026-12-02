@@ -29,7 +29,7 @@ def test_wildcard_ipv4_host_is_refused_without_opt_in() -> None:
         settings_from_mapping({"HOST": "0.0.0.0"})
 
 
-@pytest.mark.parametrize("host", ["::", "[::]"])
+@pytest.mark.parametrize("host", ["::", "[::]", "::0", "0:0:0:0:0:0:0:0", "0000::"])
 def test_wildcard_ipv6_host_is_refused_without_opt_in(host: str) -> None:
     with pytest.raises(PublicBindError, match="ALLOW_PUBLIC_BIND"):
         settings_from_mapping({"HOST": host})
@@ -179,3 +179,9 @@ def test_create_app_stays_quiet_when_the_token_is_set(caplog: pytest.LogCaptureF
 
     assert "ACCESS_TOKEN" not in caplog.text
     database.close()
+
+
+def test_the_server_has_a_websocket_implementation() -> None:
+    from uvicorn.protocols.websockets.auto import AutoWebSocketsProtocol
+
+    assert AutoWebSocketsProtocol is not None

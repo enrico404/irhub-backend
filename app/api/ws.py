@@ -1,3 +1,5 @@
+import asyncio
+
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from app.runtime import EventHub
@@ -17,8 +19,20 @@ async def stream_events(websocket: WebSocket) -> None:
     await websocket.accept()
     try:
         while True:
-            event = await queue.get()
-            await websocket.send_json(event)
+            incoming = asyncio.create_task(websocket.receive())
+            outgoing = asyncio.create_task(queue.get())
+            done, pending = await asyncio.wait(
+                {incoming, outgoing},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for task in pending:
+                task.cancel()
+            if incoming in done:
+                message = incoming.result()
+                if message.get("type") == "websocket.disconnect":
+                    return
+                continue
+            await websocket.send_json(outgoing.result())
     except WebSocketDisconnect:
         return
     finally:
