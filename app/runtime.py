@@ -42,10 +42,11 @@ async def monitor_devices(
     devices: Any,
     sensors: Any,
     scheduler: Any,
+    follow_me: Any,
     interval: float,
     stop: asyncio.Event,
 ) -> None:
-    """Ping devices, drop old readings, and run due routines. The first wait is immediate."""
+    """Ping devices, drop old readings, run routines, and advance Follow Me."""
     while True:
         try:
             await asyncio.wait_for(stop.wait(), timeout=interval)
@@ -64,3 +65,7 @@ async def monitor_devices(
             await asyncio.to_thread(scheduler.tick)
         except Exception:
             logger.exception("Routine tick failed")
+        try:
+            await asyncio.to_thread(follow_me.tick)
+        except Exception:
+            logger.exception("Follow Me tick failed")

@@ -287,3 +287,13 @@ async def test_http_cancel_and_busy_do_not_overlap(
     assert result.status_code == 409
     assert result.json()["translation_key"] == "errors.learn.cancelled"
     driver.hold_learn.set()
+
+
+def test_a_follow_me_frame_is_sent_through_the_device_gate() -> None:
+    database, driver, service, device_id, _remote_id = _world()
+    packet = _packet()
+
+    service.send_frame(device_id, packet)
+
+    assert driver.sent == [(RM4.mac, packet)]
+    database.close()

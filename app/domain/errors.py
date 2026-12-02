@@ -150,6 +150,15 @@ class CodeNotFound(AppError):
         super().__init__("The code does not exist.")
 
 
+class FollowMeConflict(AppError):
+    status_code = 409
+    code = "follow_me_conflict"
+    translation_key = "errors.follow_me.conflict"
+
+    def __init__(self) -> None:
+        super().__init__("This device already has an active Follow Me profile.")
+
+
 class RoutineNotFound(AppError):
     status_code = 404
     code = "routine_not_found"

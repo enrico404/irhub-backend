@@ -323,6 +323,10 @@ class Database:
             self._connection.commit()
             return int(cursor.rowcount)
 
+    def get_codec(self, codec_id: str) -> Codec | None:
+        row = self._one("SELECT * FROM codecs WHERE id = ?", (codec_id,))
+        return None if row is None else _codec(row)
+
     def add_codec(self, codec: Codec) -> None:
         self._execute(
             "INSERT INTO codecs (id, name, type, config) VALUES (?, ?, ?, ?)",
@@ -334,8 +338,8 @@ class Database:
             """
             INSERT INTO follow_me_profiles (
                 id, name, device_id, sensor_id, codec_id, interval_seconds, stale_after_seconds,
-                temp_min, temp_max, activation_code_id, mode, enabled
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                temp_min, temp_max, activation_code_id, mode, enabled, fallback_code_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 profile.id,
@@ -350,6 +354,7 @@ class Database:
                 profile.activation_code_id,
                 profile.mode,
                 int(profile.enabled),
+                profile.fallback_code_id,
             ),
         )
 
@@ -381,6 +386,22 @@ class Database:
             """,
             (routine_id, trigger_id, local_date, outcome),
         )
+
+    def list_profiles(self) -> list[FollowMeProfile]:
+        rows = self._all("SELECT * FROM follow_me_profiles ORDER BY name, id")
+        return [_profile(row) for row in rows]
+
+    def latest_reading(self, sensor_id: str) -> Reading | None:
+        row = self._one(
+            """
+            SELECT * FROM sensor_readings
+            WHERE sensor_id = ?
+            ORDER BY recorded_at DESC, id DESC
+            LIMIT 1
+            """,
+            (sensor_id,),
+        )
+        return None if row is None else _reading(row)
 
     def get_profile(self, profile_id: str) -> FollowMeProfile | None:
         row = self._one("SELECT * FROM follow_me_profiles WHERE id = ?", (profile_id,))
@@ -540,6 +561,16 @@ def _reading(row: sqlite3.Row) -> Reading:
     )
 
 
+def _codec(row: sqlite3.Row) -> Codec:
+    config = _load(row["config"])
+    return Codec(
+        id=row["id"],
+        name=row["name"],
+        type=row["type"],
+        config=config,  # type: ignore[arg-type]
+    )
+
+
 def _profile(row: sqlite3.Row) -> FollowMeProfile:
     return FollowMeProfile(
         id=row["id"],
@@ -554,6 +585,7 @@ def _profile(row: sqlite3.Row) -> FollowMeProfile:
         activation_code_id=row["activation_code_id"],
         mode=row["mode"],
         enabled=bool(row["enabled"]),
+        fallback_code_id=row["fallback_code_id"],
     )
 
 

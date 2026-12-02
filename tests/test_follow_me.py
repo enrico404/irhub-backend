@@ -1,0 +1,515 @@
+from datetime import UTC, datetime, timedelta
+
+import httpx
+import pytest
+
+from app.adapters.storage import Database
+from app.domain.errors import DeviceNotFound, FollowMeConflict, SensorNotFound, ValidationError
+from app.domain.records import Code, Codec, Device, Reading, Remote, Sensor
+from app.domain.settings import settings_from_mapping
+from app.ir.frames import decode_pulses, encode_pulses, frame_to_hex
+from app.main import create_app
+from app.services.codecs import LookupTableCodec, SyntheticProtocolCodec, codec_for
+from app.services.follow_me import FollowMeEngine
+
+NOW = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
+
+
+class FrozenClock:
+    def now(self) -> datetime:
+        return NOW
+
+
+class Sender:
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, bytes]] = []
+
+    def send(self, device_id: str, frame: bytes) -> None:
+        if device_id == "bad":
+            raise RuntimeError("offline")
+        self.sent.append((device_id, frame))
+
+
+def _packet(pulses: list[int]) -> tuple[bytes, str, tuple[int, ...]]:
+    frame = encode_pulses(pulses)
+    return frame, frame_to_hex(frame), tuple(decode_pulses(frame))
+
+
+def _device(device_id: str, mac: str) -> Device:
+    return Device(
+        id=device_id,
+        name=device_id,
+        ip="192.168.1.20" if device_id != "bad" else "192.168.1.21",
+        mac=mac,
+        model="rm4_mini",
+        devtype=0x51DA,
+        auth_state="authenticated",
+        last_seen_at=None,
+        created_at=NOW,
+    )
+
+
+def _seed() -> tuple[Database, bytes, bytes]:
+    database = Database(":memory:")
+    warm, warm_hex, warm_pulses = _packet([560, 1690])
+    off, off_hex, off_pulses = _packet([900, 900])
+    database.add_device(_device("room-device", "aa:bb:cc:dd:ee:01"))
+    database.add_device(_device("bad", "aa:bb:cc:dd:ee:02"))
+    database.add_sensor(Sensor(id="room", name="Stanza", adapter_type="manual", config={}))
+    database.add_sensor(Sensor(id="other", name="Altra", adapter_type="manual", config={}))
+    database.add_remote(
+        Remote(id="remote", device_id="room-device", name="Clima", icon="ac", sort_order=0)
+    )
+    database.add_code(
+        Code(
+            id="warm",
+            remote_id="remote",
+            name="Caldo",
+            frame_hex=warm_hex,
+            pulses_us=warm_pulses,
+            label=None,
+            created_at=NOW,
+        )
+    )
+    database.add_code(
+        Code(
+            id="off",
+            remote_id="remote",
+            name="Spento",
+            frame_hex=off_hex,
+            pulses_us=off_pulses,
+            label=None,
+            created_at=NOW,
+        )
+    )
+    return database, warm, off
+
+
+def _engine(database: Database) -> tuple[FollowMeEngine, Sender]:
+    sender = Sender()
+    return FollowMeEngine(database=database, send=sender.send, clock=FrozenClock()), sender
+
+
+def _reading(
+    database: Database, temperature: float, when: datetime, sensor_id: str = "room"
+) -> None:
+    database.add_reading(
+        Reading(
+            id=when.strftime("%H%M%S%f") + sensor_id,
+            sensor_id=sensor_id,
+            temperature_c=temperature,
+            humidity_pct=None,
+            recorded_at=when,
+        )
+    )
+
+
+def test_lookup_uses_the_nearest_learned_frame() -> None:
+    warm, warm_hex, _warm_pulses = _packet([560, 1690])
+    _cool, cool_hex, _cool_pulses = _packet([900, 900])
+    codec = LookupTableCodec(
+        {
+            "tolerance_c": 0.5,
+            "rows": [
+                {"temperature_c": 21, "frame_hex": warm_hex},
+                {"temperature_c": 23, "frame_hex": cool_hex},
+            ],
+        }
+    )
+
+    assert codec.frame_for(21.4) == warm
+    assert codec.frame_for(22) is None
+    tie = LookupTableCodec(
+        {
+            "tolerance_c": 1,
+            "rows": [
+                {"temperature_c": 21, "frame_hex": warm_hex},
+                {"temperature_c": 23, "frame_hex": cool_hex},
+            ],
+        }
+    )
+    assert tie.frame_for(22) == warm
+    with pytest.raises(ValidationError):
+        LookupTableCodec({"rows": [{"temperature_c": 21, "frame_hex": "zz"}]})
+    with pytest.raises(ValidationError):
+        LookupTableCodec({"tolerance_c": -1, "rows": []})
+    with pytest.raises(ValidationError):
+        LookupTableCodec({"rows": []})
+    with pytest.raises(ValidationError):
+        LookupTableCodec({"rows": ["no"]})
+    with pytest.raises(ValidationError):
+        LookupTableCodec({"rows": [{"temperature_c": True, "frame_hex": warm_hex}]})
+    with pytest.raises(ValidationError):
+        LookupTableCodec({"rows": [{"temperature_c": 21, "frame_hex": 1}]})
+
+
+def test_synthetic_protocol_changes_with_temperature_and_is_not_a_brand_codec() -> None:
+    codec = SyntheticProtocolCodec({"scale": 2, "offset": 0})
+
+    assert codec.frame_for(21) != codec.frame_for(22)
+    assert codec.frame_for(21) == codec.frame_for(21)
+    assert codec.frame_for(200) is None
+    with pytest.raises(ValidationError):
+        SyntheticProtocolCodec({"scale": 0, "offset": 0})
+    with pytest.raises(ValidationError):
+        SyntheticProtocolCodec({"scale": 1, "offset": True})
+    stored = Codec(id="codec", name="Sintetico", type="protocol", config={"scale": 1, "offset": 0})
+    assert codec_for(stored).frame_for(21) is not None
+
+
+def test_live_profile_waits_between_activation_and_temperature_frames() -> None:
+    database, warm, off = _seed()
+    engine, sender = _engine(database)
+    codec = engine.add_codec(
+        name="Tabella",
+        type="lookup_table",
+        config={
+            "tolerance_c": 0.5,
+            "rows": [{"temperature_c": 21, "frame_hex": frame_to_hex(warm)}],
+        },
+    )
+    _reading(database, 21.2, NOW)
+    engine.add_profile(
+        name="Soggiorno",
+        device_id="room-device",
+        sensor_id="room",
+        codec_id=codec.id,
+        interval_seconds=60,
+        stale_after_seconds=900,
+        activation_code_id="off",
+        mode="live",
+        enabled=True,
+    )
+
+    assert engine.tick(NOW)[0].detail == "activation"
+    assert sender.sent == [("room-device", off)]
+    engine.tick(NOW + timedelta(seconds=10))
+    assert sender.sent == [("room-device", off)]
+    engine.tick(NOW + timedelta(seconds=20))
+    assert sender.sent == [("room-device", off), ("room-device", warm)]
+    engine.tick(NOW + timedelta(seconds=40))
+    assert len(sender.sent) == 2
+    running = engine.tick(NOW + timedelta(seconds=80))
+    assert sender.sent[-1] == ("room-device", warm)
+    assert len(sender.sent) == 3
+    assert running[0].state == "running"
+    database.close()
+
+
+def test_dry_run_records_the_frame_without_sending_it() -> None:
+    database, warm, _off = _seed()
+    engine, sender = _engine(database)
+    codec = engine.add_codec(
+        name="Tabella",
+        type="lookup_table",
+        config={"rows": [{"temperature_c": 21, "frame_hex": frame_to_hex(warm)}]},
+    )
+    _reading(database, 21, NOW)
+    engine.add_profile(
+        name="Prova",
+        device_id="room-device",
+        sensor_id="room",
+        codec_id=codec.id,
+        interval_seconds=60,
+        mode="dry_run",
+        enabled=True,
+    )
+
+    status = engine.tick(NOW)
+
+    assert sender.sent == []
+    assert engine.planned == [("room-device", warm)]
+    assert status[0].state == "running"
+    database.close()
+
+
+def test_a_stale_sensor_sends_the_power_off_frame_once() -> None:
+    database, _warm, off = _seed()
+    engine, sender = _engine(database)
+    codec = engine.add_codec(name="Vuoto", type="protocol", config={"scale": 1, "offset": 0})
+    _reading(database, 21, NOW)
+    engine.add_profile(
+        name="Soggiorno",
+        device_id="room-device",
+        sensor_id="room",
+        codec_id=codec.id,
+        interval_seconds=60,
+        stale_after_seconds=30,
+        fallback_code_id="off",
+        mode="live",
+        enabled=True,
+    )
+
+    engine.tick(NOW + timedelta(seconds=40))
+    engine.tick(NOW + timedelta(seconds=80))
+
+    assert sender.sent == [("room-device", off)]
+    assert engine.status()[0].state == "degraded"
+    assert engine.status()[0].detail == "stale"
+    database.close()
+
+
+def test_power_off_waits_for_the_twenty_second_limit() -> None:
+    database, warm, off = _seed()
+    engine, sender = _engine(database)
+    codec = engine.add_codec(
+        name="Tabella",
+        type="lookup_table",
+        config={"rows": [{"temperature_c": 21, "frame_hex": frame_to_hex(warm)}]},
+    )
+    _reading(database, 21, NOW)
+    engine.add_profile(
+        name="Soggiorno",
+        device_id="room-device",
+        sensor_id="room",
+        codec_id=codec.id,
+        interval_seconds=60,
+        stale_after_seconds=5,
+        fallback_code_id="off",
+        mode="live",
+        enabled=True,
+    )
+
+    engine.tick(NOW)
+    engine.tick(NOW + timedelta(seconds=10))
+    assert sender.sent == [("room-device", warm)]
+    engine.tick(NOW + timedelta(seconds=20))
+    assert sender.sent == [("room-device", warm), ("room-device", off)]
+    database.close()
+
+
+def test_a_temperature_outside_the_range_does_not_send() -> None:
+    database, warm, _off = _seed()
+    engine, sender = _engine(database)
+    codec = engine.add_codec(
+        name="Tabella",
+        type="lookup_table",
+        config={"rows": [{"temperature_c": 60, "frame_hex": frame_to_hex(warm)}]},
+    )
+    _reading(database, 60, NOW)
+    engine.add_profile(
+        name="Soggiorno",
+        device_id="room-device",
+        sensor_id="room",
+        codec_id=codec.id,
+        mode="live",
+        enabled=True,
+    )
+
+    status = engine.tick(NOW)
+
+    assert sender.sent == []
+    assert status[0].detail == "range"
+    database.close()
+
+
+def test_only_one_profile_can_be_active_on_a_device() -> None:
+    database, warm, _off = _seed()
+    engine, _sender = _engine(database)
+    codec = engine.add_codec(
+        name="Tabella",
+        type="lookup_table",
+        config={"rows": [{"temperature_c": 21, "frame_hex": frame_to_hex(warm)}]},
+    )
+    first = engine.add_profile(
+        name="Uno",
+        device_id="room-device",
+        sensor_id="room",
+        codec_id=codec.id,
+        enabled=True,
+    )
+    second = engine.add_profile(
+        name="Due",
+        device_id="room-device",
+        sensor_id="room",
+        codec_id=codec.id,
+        enabled=False,
+    )
+
+    with pytest.raises(FollowMeConflict):
+        engine.set_enabled(second.id, True)
+    engine.set_enabled(first.id, False)
+    enabled = engine.set_enabled(second.id, True)
+    assert enabled.enabled is True
+    with pytest.raises(ValidationError):
+        engine.set_enabled("missing", True)
+    database.close()
+
+
+def test_a_device_error_does_not_stop_the_other_profile() -> None:
+    database, warm, _off = _seed()
+    engine, sender = _engine(database)
+    codec = engine.add_codec(
+        name="Tabella",
+        type="lookup_table",
+        config={"rows": [{"temperature_c": 21, "frame_hex": frame_to_hex(warm)}]},
+    )
+    _reading(database, 21, NOW, "room")
+    _reading(database, 21, NOW, "other")
+    engine.add_profile(
+        name="A",
+        device_id="bad",
+        sensor_id="other",
+        codec_id=codec.id,
+        mode="live",
+        enabled=True,
+    )
+    engine.add_profile(
+        name="B",
+        device_id="room-device",
+        sensor_id="room",
+        codec_id=codec.id,
+        mode="live",
+        enabled=True,
+    )
+
+    statuses = engine.tick(NOW)
+
+    assert statuses[0].state == "error"
+    assert statuses[0].detail == "offline"
+    assert sender.sent == [("room-device", warm)]
+    database.close()
+
+
+def test_an_unknown_temperature_does_not_send_a_frame() -> None:
+    database, warm, _off = _seed()
+    engine, sender = _engine(database)
+    codec = engine.add_codec(
+        name="Tabella",
+        type="lookup_table",
+        config={
+            "tolerance_c": 0.5,
+            "rows": [{"temperature_c": 30, "frame_hex": frame_to_hex(warm)}],
+        },
+    )
+    _reading(database, 21, NOW)
+    engine.add_profile(
+        name="Soggiorno",
+        device_id="room-device",
+        sensor_id="room",
+        codec_id=codec.id,
+        mode="live",
+        enabled=True,
+    )
+
+    status = engine.tick(NOW)
+
+    assert sender.sent == []
+    assert status[0].detail == "codec"
+    database.close()
+
+
+def test_a_new_activation_waits_for_the_rate_limit() -> None:
+    database, warm, off = _seed()
+    engine, sender = _engine(database)
+    codec = engine.add_codec(
+        name="Tabella",
+        type="lookup_table",
+        config={"rows": [{"temperature_c": 21, "frame_hex": frame_to_hex(warm)}]},
+    )
+    _reading(database, 21, NOW)
+    profile = engine.add_profile(
+        name="Soggiorno",
+        device_id="room-device",
+        sensor_id="room",
+        codec_id=codec.id,
+        activation_code_id="off",
+        mode="live",
+        enabled=True,
+    )
+
+    engine.tick(NOW)
+    engine.set_enabled(profile.id, False)
+    engine.set_enabled(profile.id, True)
+    engine.tick(NOW + timedelta(seconds=5))
+    assert sender.sent == [("room-device", off)]
+    engine.tick(NOW + timedelta(seconds=20))
+    assert sender.sent == [("room-device", off), ("room-device", off)]
+    database.close()
+
+
+def test_a_disabled_profile_sends_nothing() -> None:
+    database, warm, _off = _seed()
+    engine, sender = _engine(database)
+    codec = engine.add_codec(
+        name="Tabella",
+        type="lookup_table",
+        config={"rows": [{"temperature_c": 21, "frame_hex": frame_to_hex(warm)}]},
+    )
+    _reading(database, 21, NOW)
+    engine.add_profile(
+        name="Spento",
+        device_id="room-device",
+        sensor_id="room",
+        codec_id=codec.id,
+        enabled=False,
+    )
+
+    status = engine.tick(NOW)
+
+    assert sender.sent == []
+    assert status[0].state == "disabled"
+    with pytest.raises(SensorNotFound):
+        engine.add_profile(
+            name="No", device_id="room-device", sensor_id="missing", codec_id=codec.id
+        )
+    with pytest.raises(ValidationError):
+        engine.add_profile(name="No", device_id="room-device", sensor_id="room", codec_id="missing")
+    with pytest.raises(DeviceNotFound):
+        engine.add_profile(
+            name="No",
+            device_id="missing",
+            sensor_id="room",
+            codec_id=codec.id,
+        )
+    database.close()
+
+
+@pytest.mark.asyncio
+async def test_follow_me_profile_can_be_saved_over_http() -> None:
+    database, warm, _off = _seed()
+    app = create_app(settings_from_mapping({"ACCESS_TOKEN": "local-secret"}), database=database)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        client.headers["Authorization"] = "Bearer local-secret"
+        denied = await client.get("/api/follow-me", headers={"Authorization": "Bearer no"})
+        assert denied.status_code == 401
+        codec = await client.post(
+            "/api/codecs",
+            json={
+                "name": "Tabella",
+                "type": "lookup_table",
+                "config": {"rows": [{"temperature_c": 21, "frame_hex": frame_to_hex(warm)}]},
+            },
+        )
+        assert codec.status_code == 201
+        created = await client.post(
+            "/api/follow-me",
+            json={
+                "name": "Soggiorno",
+                "device_id": "room-device",
+                "sensor_id": "room",
+                "codec_id": codec.json()["id"],
+                "mode": "dry_run",
+            },
+        )
+        assert created.status_code == 201
+        assert created.json()["enabled"] is False
+        listed = await client.get("/api/follow-me")
+        assert listed.json()[0]["name"] == "Soggiorno"
+        profile_id = created.json()["id"]
+        enabled = await client.post(f"/api/follow-me/{profile_id}/enable")
+        assert enabled.json()["enabled"] is True
+        other = await client.post(
+            "/api/follow-me",
+            json={
+                "name": "Secondo",
+                "device_id": "room-device",
+                "sensor_id": "room",
+                "codec_id": codec.json()["id"],
+                "enabled": True,
+            },
+        )
+        assert other.status_code == 409
+        assert other.json()["translation_key"] == "errors.follow_me.conflict"
+    database.close()

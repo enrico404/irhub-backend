@@ -11,6 +11,7 @@ from app.adapters.sensors.http import UrllibJsonClient
 from app.adapters.storage import Database
 from app.api.devices import router as devices_router
 from app.api.errors import register_exception_handlers
+from app.api.follow_me import router as follow_me_router
 from app.api.health import router as health_router
 from app.api.remotes import router as remotes_router
 from app.api.routines import router as routines_router
@@ -23,9 +24,10 @@ from app.domain.settings import Settings
 from app.runtime import EventHub, monitor_devices
 from app.services.devices import DeviceService
 from app.services.drivers import create_driver
+from app.services.follow_me import FollowMeEngine
 from app.services.gate import DeviceGate
 from app.services.remotes import RemoteService
-from app.services.scheduler import ProfileFollowMe, Scheduler
+from app.services.scheduler import Scheduler
 from app.services.sensors import SensorService
 
 logger = logging.getLogger("irhub")
@@ -56,6 +58,7 @@ def create_app(
                 app.state.devices,
                 app.state.sensors,
                 app.state.scheduler,
+                app.state.follow_me,
                 resolved.status_interval_seconds,
                 stop,
             )
@@ -84,12 +87,24 @@ def create_app(
         gate=gate,
         events=events,
     )
-    follow_me = ProfileFollowMe(store)
+    engine = FollowMeEngine(
+        database=store,
+        send=app.state.remotes.send_frame,
+        clock=SystemClock(),
+    )
+
+    def enable_profile(profile_id: str) -> None:
+        engine.set_enabled(profile_id, True)
+
+    def disable_profile(profile_id: str) -> None:
+        engine.set_enabled(profile_id, False)
+
+    app.state.follow_me = engine
     app.state.scheduler = Scheduler(
         database=store,
         send=app.state.remotes.send_code,
-        enable=follow_me.enable,
-        disable=follow_me.disable,
+        enable=enable_profile,
+        disable=disable_profile,
         wait=time.sleep,
         clock=SystemClock(),
     )
@@ -105,6 +120,7 @@ def create_app(
     app.include_router(remotes_router, prefix="/api")
     app.include_router(sensors_router, prefix="/api")
     app.include_router(routines_router, prefix="/api")
+    app.include_router(follow_me_router, prefix="/api")
     app.include_router(ws_router, prefix="/api")
     return app
 

@@ -122,6 +122,9 @@ class RemoteService:
         device = self._require_device(device_id)
         self._send(device, _packet(frame_hex))
 
+    def send_frame(self, device_id: str, frame: bytes) -> None:
+        self._send(self._require_device(device_id), frame)
+
     def delete_code(self, code_id: str) -> None:
         self._require_code(code_id)
         self._database.delete_code(code_id)
