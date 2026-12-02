@@ -141,6 +141,22 @@ class Database:
         row = self._one("SELECT * FROM remotes WHERE id = ?", (remote_id,))
         return None if row is None else _remote(row)
 
+    def list_remotes(self, device_id: str) -> list[Remote]:
+        rows = self._all(
+            "SELECT * FROM remotes WHERE device_id = ? ORDER BY sort_order, id",
+            (device_id,),
+        )
+        return [_remote(row) for row in rows]
+
+    def update_remote(self, remote: Remote) -> None:
+        self._execute(
+            "UPDATE remotes SET name = ?, icon = ?, sort_order = ? WHERE id = ?",
+            (remote.name, remote.icon, remote.sort_order, remote.id),
+        )
+
+    def delete_remote(self, remote_id: str) -> None:
+        self._execute("DELETE FROM remotes WHERE id = ?", (remote_id,))
+
     def add_code(self, code: Code) -> None:
         self._execute(
             """
@@ -162,6 +178,16 @@ class Database:
     def get_code(self, code_id: str) -> Code | None:
         row = self._one("SELECT * FROM codes WHERE id = ?", (code_id,))
         return None if row is None else _code(row)
+
+    def list_codes(self, remote_id: str) -> list[Code]:
+        rows = self._all(
+            "SELECT * FROM codes WHERE remote_id = ? ORDER BY created_at, id",
+            (remote_id,),
+        )
+        return [_code(row) for row in rows]
+
+    def delete_code(self, code_id: str) -> None:
+        self._execute("DELETE FROM codes WHERE id = ?", (code_id,))
 
     def add_routine(self, routine: Routine) -> None:
         self._execute(

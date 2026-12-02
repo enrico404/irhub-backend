@@ -1,10 +1,12 @@
 import logging
+import threading
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 from app.adapters.drivers.catalog import classify_devtype
 from app.domain.drivers import DiscoveredDevice
-from app.domain.errors import DeviceLocked, DeviceUnreachable, LearnTimeout
+from app.domain.errors import DeviceLocked, DeviceUnreachable, LearnCancelled, LearnTimeout
 
 logger = logging.getLogger("irhub.driver")
 
@@ -31,7 +33,13 @@ class FakeDriver:
         self.provision_calls: list[tuple[str, int]] = []
         self.sent: list[tuple[str, bytes]] = []
         self.learn_queue: dict[str, list[bytes]] = {}
+        self.hold_learn = threading.Event()
+        self.hold_learn.set()
+        self.learn_started = threading.Event()
         self._authenticated: set[str] = set()
+        self._lock = threading.Lock()
+        self._learning: set[str] = set()
+        self._cancel: set[str] = set()
 
     def discover(self, timeout: float = 5) -> list[DiscoveredDevice]:
         del timeout
@@ -52,12 +60,35 @@ class FakeDriver:
         self._authenticated.add(mac)
 
     def learn(self, mac: str, timeout: float) -> bytes:
-        del timeout
         self._require_ready(mac)
-        queue = self.learn_queue.get(mac, [])
-        if not queue:
-            raise LearnTimeout()
-        return queue.pop(0)
+        self.learn_started.clear()
+        with self._lock:
+            self._learning.add(mac)
+        self.learn_started.set()
+        try:
+            deadline = time.monotonic() + timeout
+            while True:
+                with self._lock:
+                    cancelled = mac in self._cancel
+                if cancelled:
+                    raise LearnCancelled()
+                if self.hold_learn.is_set():
+                    queue = self.learn_queue.get(mac, [])
+                    if queue:
+                        return queue.pop(0)
+                    raise LearnTimeout()
+                if time.monotonic() >= deadline:
+                    raise LearnTimeout()
+                time.sleep(0.01)
+        finally:
+            with self._lock:
+                self._learning.discard(mac)
+                self._cancel.discard(mac)
+
+    def cancel_learn(self, mac: str) -> None:
+        with self._lock:
+            if mac in self._learning:
+                self._cancel.add(mac)
 
     def send(self, mac: str, frame: bytes) -> None:
         self._require_ready(mac)

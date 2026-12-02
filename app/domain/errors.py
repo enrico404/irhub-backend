@@ -112,3 +112,48 @@ class LearnTimeout(AppError):
 
     def __init__(self) -> None:
         super().__init__("No infrared signal arrived before the timeout.")
+
+
+class LearnCancelled(AppError):
+    status_code = 409
+    code = "learn_cancelled"
+    translation_key = "errors.learn.cancelled"
+
+    def __init__(self) -> None:
+        super().__init__("Learning was cancelled.")
+
+
+class DeviceBusy(AppError):
+    status_code = 409
+    code = "device_busy"
+    translation_key = "errors.device.busy"
+
+    def __init__(self) -> None:
+        super().__init__("The device is already sending or learning.")
+
+
+class RemoteNotFound(AppError):
+    status_code = 404
+    code = "remote_not_found"
+    translation_key = "errors.remote.not_found"
+
+    def __init__(self) -> None:
+        super().__init__("The remote does not exist.")
+
+
+class CodeNotFound(AppError):
+    status_code = 404
+    code = "code_not_found"
+    translation_key = "errors.code.not_found"
+
+    def __init__(self) -> None:
+        super().__init__("The code does not exist.")
+
+
+class ImportTooLarge(AppError):
+    status_code = 413
+    code = "import_too_large"
+    translation_key = "errors.import.too_large"
+
+    def __init__(self) -> None:
+        super().__init__("The import has too many codes.")

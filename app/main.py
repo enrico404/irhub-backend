@@ -10,6 +10,7 @@ from app.adapters.storage import Database
 from app.api.devices import router as devices_router
 from app.api.errors import register_exception_handlers
 from app.api.health import router as health_router
+from app.api.remotes import router as remotes_router
 from app.api.ws import router as ws_router
 from app.config import load_settings
 from app.domain.drivers import DeviceDriver
@@ -17,6 +18,8 @@ from app.domain.settings import Settings
 from app.runtime import EventHub, monitor_devices
 from app.services.devices import DeviceService
 from app.services.drivers import create_driver
+from app.services.gate import DeviceGate
+from app.services.remotes import RemoteService
 
 logger = logging.getLogger("irhub")
 
@@ -55,15 +58,23 @@ def create_app(
     app.state.driver = selected
     app.state.database = store
     app.state.events = events
+    gate = DeviceGate()
     app.state.devices = DeviceService(
         database=store,
         driver=selected,
         events=events,
         wifi_provisioning=resolved.wifi_provisioning,
     )
+    app.state.remotes = RemoteService(
+        database=store,
+        driver=selected,
+        gate=gate,
+        events=events,
+    )
     register_exception_handlers(app)
     app.include_router(health_router, prefix="/api")
     app.include_router(devices_router, prefix="/api")
+    app.include_router(remotes_router, prefix="/api")
     app.include_router(ws_router, prefix="/api")
     return app
 

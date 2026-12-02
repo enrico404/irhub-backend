@@ -1,4 +1,5 @@
 import logging
+import threading
 import time
 from collections.abc import Sequence
 from typing import Any
@@ -8,7 +9,7 @@ from broadlink import exceptions
 
 from app.adapters.drivers.catalog import classify_devtype
 from app.domain.drivers import DiscoveredDevice
-from app.domain.errors import DeviceLocked, DeviceUnreachable, LearnTimeout
+from app.domain.errors import DeviceLocked, DeviceUnreachable, LearnCancelled, LearnTimeout
 
 logger = logging.getLogger("irhub.driver")
 
@@ -18,6 +19,9 @@ class BroadlinkDriver:
 
     def __init__(self) -> None:
         self._devices: dict[str, Any] = {}
+        self._lock = threading.Lock()
+        self._learning: set[str] = set()
+        self._cancel: set[str] = set()
 
     def discover(self, timeout: float = 5) -> Sequence[DiscoveredDevice]:
         found = broadlink.discover(timeout=max(1, int(timeout)))
@@ -43,23 +47,39 @@ class BroadlinkDriver:
 
     def learn(self, mac: str, timeout: float) -> bytes:
         device = self._require(mac)
+        with self._lock:
+            self._learning.add(mac)
         try:
-            device.enter_learning()
-        except (OSError, exceptions.BroadlinkException) as exc:
-            raise DeviceUnreachable() from exc
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
             try:
-                payload = device.check_data()
-            except exceptions.StorageError:
-                time.sleep(0.2)
-                continue
+                device.enter_learning()
             except (OSError, exceptions.BroadlinkException) as exc:
                 raise DeviceUnreachable() from exc
-            if payload:
-                return bytes(payload)
-            time.sleep(0.2)
-        raise LearnTimeout()
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                with self._lock:
+                    cancelled = mac in self._cancel
+                if cancelled:
+                    raise LearnCancelled()
+                try:
+                    payload = device.check_data()
+                except exceptions.StorageError:
+                    time.sleep(0.2)
+                    continue
+                except (OSError, exceptions.BroadlinkException) as exc:
+                    raise DeviceUnreachable() from exc
+                if payload:
+                    return bytes(payload)
+                time.sleep(0.2)
+            raise LearnTimeout()
+        finally:
+            with self._lock:
+                self._learning.discard(mac)
+                self._cancel.discard(mac)
+
+    def cancel_learn(self, mac: str) -> None:
+        with self._lock:
+            if mac in self._learning:
+                self._cancel.add(mac)
 
     def send(self, mac: str, frame: bytes) -> None:
         device = self._require(mac)
