@@ -100,4 +100,4 @@ Verifica fatta il 2 dicembre 2026, versione `pydantic-core` 2.50.5.
 
 ## Cosa non c'è ancora
 
-Sensori, routine, Follow Me, interfaccia completa, PWA e la guida di installazione dettagliata per Raspberry e Termux. Dispositivi e codici IR si possono già scoprire, imparare, inviare, importare ed esportare. Il formato reale del frame I FEEL non è ancora noto e non viene inventato.
+Routine, Follow Me, interfaccia completa, PWA e la guida di installazione dettagliata per Raspberry e Termux. Dispositivi, codici IR e sensori ci sono già. Un sensore `push` o `manual` manda la temperatura a `POST /api/sensors/{id}/readings` con lo stesso token dell'API. Un sensore `http_json` indica nel config `url`, `temperature_key` e, se serve, `humidity_key` e `headers`: non è legato a una marca. Gli URL `file:` sono rifiutati. Il Bluetooth è solo un segnaposto: la risposta è `errors.sensor.ble`. Le letture più vecchie di `SENSOR_RETENTION_DAYS` (30 di default) vengono cancellate. Il formato reale del frame I FEEL non è ancora noto e non viene inventato.
