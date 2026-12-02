@@ -21,6 +21,7 @@ def test_defaults_listen_on_loopback_with_the_fake_driver() -> None:
     assert settings.log_level == "INFO"
     assert settings.wifi_provisioning is False
     assert settings.status_interval_seconds == 30
+    assert settings.sensor_retention_days == 30
 
 
 def test_wildcard_ipv4_host_is_refused_without_opt_in() -> None:

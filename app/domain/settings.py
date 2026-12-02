@@ -24,6 +24,7 @@ class Settings:
     log_level: str
     wifi_provisioning: bool
     status_interval_seconds: int
+    sensor_retention_days: int
 
 
 def settings_from_mapping(values: Mapping[str, str]) -> Settings:
@@ -46,6 +47,10 @@ def settings_from_mapping(values: Mapping[str, str]) -> Settings:
         status_interval_seconds=_parse_positive_int(
             values.get("STATUS_INTERVAL_SECONDS", "30"),
             name="STATUS_INTERVAL_SECONDS",
+        ),
+        sensor_retention_days=_parse_positive_int(
+            values.get("SENSOR_RETENTION_DAYS", "30"),
+            name="SENSOR_RETENTION_DAYS",
         ),
     )
 

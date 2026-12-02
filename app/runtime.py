@@ -38,8 +38,13 @@ class EventHub:
             queue.put_nowait(payload)
 
 
-async def monitor_devices(service: Any, interval: float, stop: asyncio.Event) -> None:
-    """Ping saved devices on a fixed interval. The first wait happens immediately."""
+async def monitor_devices(
+    devices: Any,
+    sensors: Any,
+    interval: float,
+    stop: asyncio.Event,
+) -> None:
+    """Ping saved devices and drop old sensor readings. The first wait happens immediately."""
     while True:
         try:
             await asyncio.wait_for(stop.wait(), timeout=interval)
@@ -47,6 +52,10 @@ async def monitor_devices(service: Any, interval: float, stop: asyncio.Event) ->
         except TimeoutError:
             pass
         try:
-            await asyncio.to_thread(service.refresh)
+            await asyncio.to_thread(devices.refresh)
         except Exception:
             logger.exception("Device status refresh failed")
+        try:
+            await asyncio.to_thread(sensors.purge)
+        except Exception:
+            logger.exception("Sensor retention purge failed")

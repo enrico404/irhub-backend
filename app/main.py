@@ -6,11 +6,13 @@ from contextlib import asynccontextmanager
 import uvicorn
 from fastapi import FastAPI
 
+from app.adapters.sensors.http import UrllibJsonClient
 from app.adapters.storage import Database
 from app.api.devices import router as devices_router
 from app.api.errors import register_exception_handlers
 from app.api.health import router as health_router
 from app.api.remotes import router as remotes_router
+from app.api.sensors import router as sensors_router
 from app.api.ws import router as ws_router
 from app.config import load_settings
 from app.domain.drivers import DeviceDriver
@@ -20,6 +22,7 @@ from app.services.devices import DeviceService
 from app.services.drivers import create_driver
 from app.services.gate import DeviceGate
 from app.services.remotes import RemoteService
+from app.services.sensors import SensorService
 
 logger = logging.getLogger("irhub")
 
@@ -45,7 +48,12 @@ def create_app(
         events.bind(asyncio.get_running_loop())
         stop = asyncio.Event()
         task = asyncio.create_task(
-            monitor_devices(app.state.devices, resolved.status_interval_seconds, stop)
+            monitor_devices(
+                app.state.devices,
+                app.state.sensors,
+                resolved.status_interval_seconds,
+                stop,
+            )
         )
         try:
             yield
@@ -71,10 +79,17 @@ def create_app(
         gate=gate,
         events=events,
     )
+    app.state.sensors = SensorService(
+        database=store,
+        http=UrllibJsonClient(),
+        events=events,
+        retention_days=resolved.sensor_retention_days,
+    )
     register_exception_handlers(app)
     app.include_router(health_router, prefix="/api")
     app.include_router(devices_router, prefix="/api")
     app.include_router(remotes_router, prefix="/api")
+    app.include_router(sensors_router, prefix="/api")
     app.include_router(ws_router, prefix="/api")
     return app
 

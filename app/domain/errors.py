@@ -150,6 +150,33 @@ class CodeNotFound(AppError):
         super().__init__("The code does not exist.")
 
 
+class SensorNotFound(AppError):
+    status_code = 404
+    code = "sensor_not_found"
+    translation_key = "errors.sensor.not_found"
+
+    def __init__(self) -> None:
+        super().__init__("The sensor does not exist.")
+
+
+class SensorAdapterUnavailable(AppError):
+    status_code = 501
+    code = "sensor_unavailable"
+    translation_key = "errors.sensor.ble"
+
+    def __init__(self) -> None:
+        super().__init__("Bluetooth sensors are not implemented. Send readings with HTTP push.")
+
+
+class SensorPollFailed(AppError):
+    status_code = 502
+    code = "sensor_poll_failed"
+    translation_key = "errors.sensor.poll"
+
+    def __init__(self) -> None:
+        super().__init__("The sensor did not return a reading.")
+
+
 class ImportTooLarge(AppError):
     status_code = 413
     code = "import_too_large"

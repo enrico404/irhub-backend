@@ -275,6 +275,16 @@ class Database:
             (sensor.id, sensor.name, sensor.adapter_type, _dump(sensor.config)),
         )
 
+    def get_sensor(self, sensor_id: str) -> Sensor | None:
+        row = self._one("SELECT * FROM sensors WHERE id = ?", (sensor_id,))
+        return None if row is None else _sensor(row)
+
+    def list_sensors(self) -> list[Sensor]:
+        return [_sensor(row) for row in self._all("SELECT * FROM sensors ORDER BY name, id")]
+
+    def delete_sensor(self, sensor_id: str) -> None:
+        self._execute("DELETE FROM sensors WHERE id = ?", (sensor_id,))
+
     def add_reading(self, reading: Reading) -> None:
         self._execute(
             """
@@ -300,6 +310,15 @@ class Database:
             (sensor_id, _iso(since)),
         )
         return [_reading(row) for row in rows]
+
+    def delete_readings_before(self, before: datetime) -> int:
+        with self._lock:
+            cursor = self._connection.execute(
+                "DELETE FROM sensor_readings WHERE recorded_at < ?",
+                (_iso(before),),
+            )
+            self._connection.commit()
+            return int(cursor.rowcount)
 
     def add_codec(self, codec: Codec) -> None:
         self._execute(
@@ -466,6 +485,16 @@ def _run(row: sqlite3.Row) -> RoutineRun:
         started_at=_time(row["started_at"]),  # type: ignore[arg-type]
         outcome=row["outcome"],
         error_detail=row["error_detail"],
+    )
+
+
+def _sensor(row: sqlite3.Row) -> Sensor:
+    config = _load(row["config"])
+    return Sensor(
+        id=row["id"],
+        name=row["name"],
+        adapter_type=row["adapter_type"],
+        config=config,  # type: ignore[arg-type]
     )
 
 
