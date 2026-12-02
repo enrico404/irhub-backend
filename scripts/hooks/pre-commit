@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+
+ROOT=$(git rev-parse --show-toplevel)
+cd "$ROOT"
+
+if command -v uv >/dev/null 2>&1; then
+  UV=$(command -v uv)
+elif [ -x "$HOME/.local/bin/uv" ]; then
+  UV="$HOME/.local/bin/uv"
+elif [ -x "$HOME/.local/bin/uv.exe" ]; then
+  UV="$HOME/.local/bin/uv.exe"
+else
+  echo "uv is not available; install it before committing." >&2
+  exit 1
+fi
+
+"$UV" run python scripts/task.py precommit

@@ -45,7 +45,7 @@ known-first-party = ["app"]
 [tool.mypy]
 python_version = "3.11"
 strict = true
-files = ["app"]
+files = ["app", "scripts"]
 mypy_path = "."
 warn_unused_configs = true
 
