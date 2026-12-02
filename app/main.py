@@ -11,6 +11,7 @@ from app.adapters.sensors.http import UrllibJsonClient
 from app.adapters.storage import Database
 from app.api.devices import router as devices_router
 from app.api.errors import register_exception_handlers
+from app.api.events import router as events_router
 from app.api.follow_me import router as follow_me_router
 from app.api.health import router as health_router
 from app.api.remotes import router as remotes_router
@@ -117,6 +118,7 @@ def create_app(
     register_exception_handlers(app)
     app.include_router(health_router, prefix="/api")
     app.include_router(devices_router, prefix="/api")
+    app.include_router(events_router, prefix="/api")
     app.include_router(remotes_router, prefix="/api")
     app.include_router(sensors_router, prefix="/api")
     app.include_router(routines_router, prefix="/api")
