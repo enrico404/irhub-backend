@@ -3,6 +3,7 @@ from collections.abc import AsyncIterator
 import httpx
 import pytest
 
+from app.domain.settings import settings_from_mapping
 from app.main import create_app
 
 _SETTINGS_KEYS = (
@@ -24,6 +25,6 @@ def _clear_settings_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 async def client() -> AsyncIterator[httpx.AsyncClient]:
-    transport = httpx.ASGITransport(app=create_app())
+    transport = httpx.ASGITransport(app=create_app(settings_from_mapping({})))
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as http:
         yield http
