@@ -1,10 +1,10 @@
 # IRHub backend
 
-API locale per amministrare i telecomandi a infrarossi BroadLink **RM3 mini** e **RM4 mini**, con le routine e la funzione Follow Me / I FEEL previste nelle fasi successive.
+API locale per amministrare i telecomandi a infrarossi BroadLink **RM3 mini** e **RM4 mini**, con routine e Follow Me / I FEEL.
 
 Questo repository è **solo il backend**. Il frontend sta nella cartella sorella `frontend` e ha un repository Git proprio. Non c'è un remoto: niente `origin`, niente push.
 
-Sono pronte la configurazione, la salute del servizio, la persistenza SQLite, la codifica IR e la gestione dei dispositivi RM mini. Codici, sensori, routine e Follow Me arrivano dopo.
+Sono pronti configurazione, salute del servizio, SQLite, codifica IR, dispositivi RM mini, codici, sensori, routine e Follow Me. L'interfaccia completa arriva dopo.
 
 ## Requisiti
 
@@ -98,6 +98,14 @@ Verifica fatta il 2 dicembre 2026, versione `pydantic-core` 2.50.5.
 
 `broadlink` 0.19.0 è Python puro e dipende da `cryptography`.
 
+## Routine, sensori e Follow Me
+
+Una routine ha gli stessi passi a ogni orario: per «caldo a mezzogiorno» e «spegnimento alle 21:30» servono due routine. I giorni vanno da lunedì `0` a domenica `6`, fuso `Europe/Rome`. Il 29 marzo 2026 alle 02:30 non esiste e l'orario viene saltato. Il 25 ottobre 2026 alle 02:30 esiste due volte e scatta solo la prima. Se l'app era spenta, `skip` non recupera; `recover` esegue se il ritardo è entro i minuti indicati. Un passo fallito spegne il Follow Me acceso da quella stessa esecuzione e non blocca le altre routine.
+
+Un sensore `push` o `manual` manda la temperatura a `POST /api/sensors/{id}/readings` con lo stesso token dell'API. Un sensore `http_json` indica nel config `url`, `temperature_key` e, se serve, `humidity_key` e `headers`: non è legato a una marca. Gli URL `file:` sono rifiutati. Il Bluetooth è solo un segnaposto: la risposta è `errors.sensor.ble`. Le letture più vecchie di `SENSOR_RETENTION_DAYS` (30 di default) vengono cancellate.
+
+Follow Me collega un dispositivo, un sensore e un codec. L'intervallo va da 60 a 600 secondi (180 di default). Una lettura più vecchia di `stale_after_seconds` (900 di default) mette il profilo in `degraded`: si smette di inviare, oppure si manda una sola volta il codice di spegnimento indicato. Fuori dall'intervallo −10…50 °C non parte nessun frame di temperatura. Tra due frame infrarossi passano almeno 20 secondi. Su un dispositivo può essere attivo un solo profilo. `dry_run` prepara il frame senza trasmetterlo. Il codec `lookup_table` sceglie il frame appreso più vicino, entro la tolleranza. Il codec `protocol` di questo progetto è sintetico: scala, offset e checksum a somma. Non è il protocollo di una marca. Il frame I FEEL reale non è noto e non viene inventato.
+
 ## Cosa non c'è ancora
 
-Follow Me, interfaccia completa, PWA e la guida di installazione dettagliata per Raspberry e Termux. Dispositivi, codici IR, sensori e routine ci sono già. Una routine ha gli stessi passi a ogni orario: per «caldo a mezzogiorno» e «spegnimento alle 21:30» servono due routine. I giorni vanno da lunedì `0` a domenica `6`, fuso `Europe/Rome`. Il 29 marzo 2026 alle 02:30 non esiste e l'orario viene saltato. Il 25 ottobre 2026 alle 02:30 esiste due volte e scatta solo la prima. Se l'app era spenta, `skip` non recupera; `recover` esegue se il ritardo è entro i minuti indicati. Un passo fallito spegne il Follow Me acceso da quella stessa esecuzione e non blocca le altre routine. Un sensore `push` o `manual` manda la temperatura a `POST /api/sensors/{id}/readings` con lo stesso token dell'API. Un sensore `http_json` indica nel config `url`, `temperature_key` e, se serve, `humidity_key` e `headers`: non è legato a una marca. Gli URL `file:` sono rifiutati. Il Bluetooth è solo un segnaposto: la risposta è `errors.sensor.ble`. Le letture più vecchie di `SENSOR_RETENTION_DAYS` (30 di default) vengono cancellate. Il formato reale del frame I FEEL non è ancora noto e non viene inventato.
+Interfaccia completa, PWA e la guida di installazione dettagliata per Raspberry e Termux. L'analisi dei frame catturati arriva con la guida di cattura.
