@@ -4,7 +4,7 @@ API locale per amministrare i telecomandi a infrarossi BroadLink **RM3 mini** e 
 
 Questo repository è **solo il backend**. Il frontend sta nella cartella sorella `frontend` e ha un repository Git proprio. Non c'è un remoto: niente `origin`, niente push.
 
-La Fase 0 è lo scheletro: configurazione, endpoint di salute, driver finto e controlli locali. Il driver reale, i dispositivi, i codici IR e Follow Me arrivano dopo.
+Sono pronte la configurazione, la salute del servizio, la persistenza SQLite, la codifica IR e la gestione dei dispositivi RM mini. Codici, sensori, routine e Follow Me arrivano dopo.
 
 ## Requisiti
 
@@ -59,18 +59,24 @@ Copiare `.env.example` in `.env`. Le variabili d'ambiente del processo vincono s
 | `HOST` | `127.0.0.1` | Indirizzo di ascolto. `0.0.0.0` e `::` sono rifiutati |
 | `ALLOW_PUBLIC_BIND` | `0` | `1` per accettare un host pubblico, solo se lo si vuole davvero |
 | `PORT` | `8000` | Porta TCP |
-| `DATABASE_PATH` | `data/irhub.sqlite3` | File SQLite, usato dalle fasi successive |
-| `ACCESS_TOKEN` | vuoto | Token Bearer. Se manca, l'app parte e scrive un avviso nel log |
-| `BROADLINK_DRIVER` | `fake` | `fake` per il driver in memoria, `real` non è ancora disponibile |
+| `DATABASE_PATH` | `data/irhub.sqlite3` | File SQLite dei dispositivi e, più avanti, di codici e routine |
+| `ACCESS_TOKEN` | vuoto | Token Bearer. Se manca, l'app parte e scrive un avviso nel log. `GET /api/health` resta pubblico |
+| `BROADLINK_DRIVER` | `fake` | `fake` per il driver in memoria, `real` per i dispositivi sulla rete |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` |
+| `STATUS_INTERVAL_SECONDS` | `30` | Ogni quanti secondi i dispositivi salvati vengono ricontrollati |
+| `WIFI_PROVISIONING` | `0` | `1` abilita l'invio delle credenziali Wi-Fi a un dispositivo in modalità AP. La password non viene salvata |
 
 Il file `.env` è ignorato da Git. Non mettere segreti nel repository.
 
 ## BroadLink
 
-Per il controllo locale il dispositivo va **sbloccato** nell'app ufficiale BroadLink, e il computer che esegue il backend deve essere sulla stessa rete. In questa fase non viene inviato alcun segnale: `BROADLINK_DRIVER=real` si rifiuta di avviare finché il driver hardware non è implementato.
+Per il controllo locale il dispositivo va **sbloccato** nell'app ufficiale BroadLink, e il computer che esegue il backend deve essere sulla stessa rete. Se il dispositivo è ancora bloccato, l'API risponde con la chiave `errors.device.locked` e il messaggio «Sblocca il dispositivo nell'app BroadLink e riprova».
 
-Libreria verificata: `broadlink` 0.19.0. Le firme usate dal futuro driver sono coperte da `tests/test_broadlink_library.py` (`discover`, `hello`, `setup`, `ping`, `enter_learning`, `check_data`, `send_data` su RM mini 3 e RM4 mini).
+Con `BROADLINK_DRIVER=real` il backend usa `python-broadlink` 0.19.0. La scoperta e i comandi verso l'hardware non partono durante i test normali: servono `uv run pytest --hardware`. RM mini 3 (`0x2737`) e RM4 mini, compreso RM4C mini, si possono salvare. Prese, RM Pro e tipi sconosciuti vengono mostrati come non supportati e non entrano nel database.
+
+Il tick IR della libreria è **32,84 µs**, non il valore approssimato 30,45. La codifica è in `app/ir/frames.py` e il round-trip perde precisione: è lo stesso comportamento della libreria.
+
+Quando `ACCESS_TOKEN` è impostato, le API dei dispositivi richiedono `Authorization: Bearer <token>`. Il WebSocket è `/api/ws?token=<token>`. La password Wi-Fi, se il provisioning è acceso, non viene scritta nel database né nel log.
 
 ## Test
 
@@ -78,7 +84,7 @@ Libreria verificata: `broadlink` 0.19.0. Le firme usate dal futuro driver sono c
 uv run python scripts/task.py check
 ```
 
-I test non usano la rete né l'hardware. La copertura richiesta vale per il dominio e i servizi, non per gli adapter HTTP.
+I test normali non usano la rete né l'hardware. La copertura richiesta vale per il dominio e i servizi, non per gli adapter HTTP. `pytest --hardware` esegue anche la scoperta reale.
 
 ## Dipendenze su ARM e Termux
 
@@ -92,4 +98,4 @@ Verifica fatta il 2 dicembre 2026, versione `pydantic-core` 2.50.5.
 
 ## Cosa non c'è ancora
 
-Dispositivi, codici IR, sensori, routine, Follow Me, interfaccia completa, PWA e la guida di installazione dettagliata per Raspberry e Termux. Quelle parti sono le fasi successive.
+Codici IR imparati dal telecomando, sensori, routine, Follow Me, interfaccia completa, PWA e la guida di installazione dettagliata per Raspberry e Termux. I dispositivi si possono già scoprire, aggiungere da IP, rinominare, provare e cancellare. Il formato reale del frame I FEEL non è ancora noto e non viene inventato.
