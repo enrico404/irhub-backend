@@ -1,0 +1,1 @@
+"""IRHub backend application."""
