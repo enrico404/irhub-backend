@@ -108,7 +108,7 @@ Follow Me collega un dispositivo, un sensore e un codec. L'intervallo va da 60 a
 
 ## Sicurezza
 
-Il server ascolta `127.0.0.1`. `0.0.0.0` e `::` sono rifiutati se `ALLOW_PUBLIC_BIND` non è `1`. Senza token l'API è aperta a chi raggiunge quel processo: il log lo segnala all'avvio. La password Wi-Fi non viene salvata né scritta nei log, e il provisioning resta spento. L'import di codici si ferma sopra i 200. Gli URL dei sensori accettano solo `http` e `https`. Il token del WebSocket sta nella query perché il browser non può mandare `Authorization` sull'apertura: va bene solo in locale. I frame infrarossi di Follow Me rispettano i 20 secondi di distanza.
+Il server ascolta `127.0.0.1`. `0.0.0.0`, `::` e gli indirizzi equivalenti sono rifiutati se `ALLOW_PUBLIC_BIND` non è `1`. Senza token l'API è aperta a chi raggiunge quel processo: il log lo segnala all'avvio. La password Wi-Fi non viene salvata né scritta nei log, e il provisioning resta spento. L'import di codici si ferma sopra i 200. Gli URL dei sensori accettano solo `http` e `https`. Il token del WebSocket sta nella query perché il browser non può mandare `Authorization` sull'apertura: va bene solo in locale. I frame infrarossi di Follow Me rispettano i 20 secondi di distanza.
 
 ## Cosa non c'è ancora
 
