@@ -1,3 +1,4 @@
+import re
 import socket
 from pathlib import Path
 
@@ -13,6 +14,11 @@ _MEDIA_TYPES = {
     ".webmanifest": "application/manifest+json",
     ".js": "text/javascript",
 }
+_NO_CACHE = {"Cache-Control": "no-cache"}
+# A name carrying its own content digest can be cached for good: a redrawn icon
+# is published under a new name, never under the old one.
+_IMMUTABLE = {"Cache-Control": "public, max-age=31536000, immutable"}
+_DIGESTED = re.compile(r"\.[0-9a-f]{8}\.(?:png|svg|ico)$")
 
 
 def default_frontend_dist() -> Path:
@@ -43,7 +49,9 @@ def frontend_response(path: Path) -> FileResponse:
     media_type = _MEDIA_TYPES.get(path.suffix.lower())
     headers = None
     if path.name in {"index.html", "sw.js", "manifest.webmanifest"}:
-        headers = {"Cache-Control": "no-cache"}
+        headers = _NO_CACHE
+    elif _DIGESTED.search(path.name):
+        headers = _IMMUTABLE
     if media_type is None and headers is None:
         return FileResponse(path)
     return FileResponse(path, media_type=media_type, headers=headers)

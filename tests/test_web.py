@@ -80,6 +80,37 @@ def test_missing_frontend_is_skipped(tmp_path: Path) -> None:
     assert attach_frontend(app, tmp_path) is False
 
 
+async def test_a_digested_icon_is_cached_for_good(tmp_path: Path) -> None:
+    (tmp_path / "index.html").write_text("pagina", encoding="utf-8")
+    icons = tmp_path / "icons"
+    icons.mkdir()
+    (icons / "icon-192.22471d62.png").write_bytes(b"\x89PNG")
+    app = FastAPI()
+    assert attach_frontend(app, tmp_path) is True
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        icon = await client.get("/icons/icon-192.22471d62.png")
+        manifest = await client.get("/manifest.webmanifest")
+
+    assert icon.status_code == 200
+    assert "immutable" in icon.headers["cache-control"]
+    assert manifest.headers["cache-control"] == "no-cache"
+
+
+async def test_an_unversioned_file_keeps_the_plain_response(tmp_path: Path) -> None:
+    (tmp_path / "index.html").write_text("pagina", encoding="utf-8")
+    (tmp_path / "favicon.svg").write_text("<svg></svg>", encoding="utf-8")
+    app = FastAPI()
+    assert attach_frontend(app, tmp_path) is True
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        icon = await client.get("/favicon.svg")
+
+    assert "cache-control" not in icon.headers
+
+
 @pytest.mark.parametrize("full_path", ["", "../secret", "/etc/passwd"])
 def test_unsafe_frontend_paths_stay_on_the_page(tmp_path: Path, full_path: str) -> None:
     index = tmp_path / "index.html"
