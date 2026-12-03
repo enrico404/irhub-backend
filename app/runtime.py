@@ -50,12 +50,11 @@ class EventHub:
 async def monitor_devices(
     devices: Any,
     sensors: Any,
-    scheduler: Any,
     follow_me: Any,
     interval: float,
     stop: asyncio.Event,
 ) -> None:
-    """Ping devices, drop old readings, run routines, and advance Follow Me."""
+    """Ping devices, drop old readings, and advance Follow Me."""
     while True:
         try:
             await asyncio.wait_for(stop.wait(), timeout=interval)
@@ -71,10 +70,28 @@ async def monitor_devices(
         except Exception:
             logger.exception("Sensor retention purge failed")
         try:
-            await asyncio.to_thread(scheduler.tick)
+            await asyncio.to_thread(sensors.poll_saved)
         except Exception:
-            logger.exception("Routine tick failed")
+            logger.exception("Sensor poll failed")
         try:
             await asyncio.to_thread(follow_me.tick)
         except Exception:
             logger.exception("Follow Me tick failed")
+
+
+async def monitor_routines(scheduler: Any, interval: float, stop: asyncio.Event) -> None:
+    """Run due routines on their own clock.
+
+    A routine must not wait for a device ping or a slow sensor hub: a tick that lands
+    past its window used to drop the command without telling anyone.
+    """
+    while True:
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=interval)
+            return
+        except TimeoutError:
+            pass
+        try:
+            await asyncio.to_thread(scheduler.tick)
+        except Exception:
+            logger.exception("Routine tick failed")

@@ -56,4 +56,5 @@ async def test_recent_events_are_listed_newest_first() -> None:
         assert reading.status_code == 201
         logged = await client.get("/api/events", params={"category": "sensor"})
         assert logged.json()[0]["message"] == "sensor.reading"
+        assert logged.json()[0]["data"]["temperature_c"] == 21.5
     database.close()

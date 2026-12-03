@@ -9,7 +9,14 @@ from app.domain.records import Code, Codec, Device, Reading, Remote, Sensor
 from app.domain.settings import settings_from_mapping
 from app.ir.frames import decode_pulses, encode_pulses, frame_to_hex
 from app.main import create_app
-from app.services.codecs import LookupTableCodec, SyntheticProtocolCodec, codec_for
+from app.services.codecs import (
+    LookupTableCodec,
+    MideaFollowMeCodec,
+    SyntheticProtocolCodec,
+    codec_for,
+    encode_midea_frame,
+    is_midea_active_frame,
+)
 from app.services.follow_me import FollowMeEngine
 
 NOW = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
@@ -155,6 +162,125 @@ def test_synthetic_protocol_changes_with_temperature_and_is_not_a_brand_codec() 
         SyntheticProtocolCodec({"scale": 1, "offset": True})
     stored = Codec(id="codec", name="Sintetico", type="protocol", config={"scale": 1, "offset": 0})
     assert codec_for(stored).frame_for(21) is not None
+
+
+def _decode_midea_bytes(frame: bytes) -> list[int]:
+    pulses = decode_pulses(frame)
+    bits: list[int] = []
+    for index in range(0, len(pulses) - 1, 2):
+        mark, space = pulses[index], pulses[index + 1]
+        if mark > 2000 or space > 3000:
+            continue
+        bits.append(1 if space > mark * 2 else 0)
+        if len(bits) == 48:
+            break
+    return [
+        sum(bits[start + offset] << (7 - offset) for offset in range(8))
+        for start in range(0, 48, 8)
+    ]
+
+
+def test_midea_follow_me_codec_builds_activation_and_silent_frames() -> None:
+    codec = MideaFollowMeCodec({"protocol": "midea_follow_me"})
+    on_19 = codec.activation_frame_for(19.2)
+    on_20 = codec.activation_frame_for(19.8)
+    silent_20 = codec.frame_for(20.1)
+
+    assert on_19 is not None
+    assert on_20 is not None
+    assert silent_20 is not None
+    assert _decode_midea_bytes(on_19) == [0xBA, 0x45, 0x53, 0xAC, 0x6E, 0x91]
+    assert _decode_midea_bytes(on_20) == [0xBA, 0x45, 0x54, 0xAB, 0x6E, 0x91]
+    assert _decode_midea_bytes(silent_20) == [0xBA, 0x45, 0xD4, 0x2B, 0x6E, 0x91]
+    assert codec.frame_for(-1) is None
+    assert codec.frame_for(38) is None
+    assert is_midea_active_frame(encode_midea_frame(0xB2, 0x3F, 0x6C)) is True
+    assert is_midea_active_frame(encode_midea_frame(0xB2, 0x7B, 0xE0)) is False
+    assert is_midea_active_frame(on_20) is False
+    with pytest.raises(ValidationError):
+        MideaFollowMeCodec({"protocol": "midea_follow_me", "tail_byte": 300})
+
+
+def test_midea_follow_me_profile_activates_then_sends_silent_updates() -> None:
+    database, _warm, _off = _seed()
+    engine, sender = _engine(database)
+    codec = engine.add_codec(
+        name="Midea Sala",
+        type="protocol",
+        config={"protocol": "midea_follow_me", "tail_byte": 0x6E},
+    )
+    _reading(database, 19.3, NOW)
+    profile = engine.add_profile(
+        name="Segui Sala",
+        device_id="room-device",
+        sensor_id="room",
+        codec_id=codec.id,
+        interval_seconds=180,
+        mode="live",
+        enabled=True,
+    )
+
+    first = engine.activate(profile.id, NOW)
+    assert first.health == "ok"
+    assert first.reported_c == 19.0
+    assert first.sensor_c == 19.3
+    assert len(sender.sent) == 1
+    assert _decode_midea_bytes(sender.sent[0][1]) == [0xBA, 0x45, 0x53, 0xAC, 0x6E, 0x91]
+
+    # Before 180s interval, nothing else is sent
+    engine.tick(NOW + timedelta(seconds=60))
+    assert len(sender.sent) == 1
+
+    # At 180s interval with updated sensor reading, sends silent frame (0xC0 + 20 = 0xD4)
+    _reading(database, 20.2, NOW + timedelta(seconds=175))
+    engine.tick(NOW + timedelta(seconds=180))
+    assert len(sender.sent) == 2
+    assert _decode_midea_bytes(sender.sent[1][1]) == [0xBA, 0x45, 0xD4, 0x2B, 0x6E, 0x91]
+    assert engine.status()[0].reported_c == 20.0
+
+    # After power_on, sends activation frame (0x40 + 20 = 0x54) again
+    engine.power_on("room-device", NOW + timedelta(seconds=210))
+    assert len(sender.sent) == 3
+    assert _decode_midea_bytes(sender.sent[2][1]) == [0xBA, 0x45, 0x54, 0xAB, 0x6E, 0x91]
+    database.close()
+
+
+def test_the_follow_switch_uses_the_beep_and_later_updates_stay_silent() -> None:
+    """Turning Follow Me on from the Clima screen beeps once, then stays silent."""
+    database, _warm, _off = _seed()
+    engine, sender = _engine(database)
+    codec = engine.add_codec(
+        name="Midea Sala",
+        type="protocol",
+        config={"protocol": "midea_follow_me", "tail_byte": 0x6E},
+    )
+    _reading(database, 19.3, NOW)
+    profile = engine.add_profile(
+        name="Segui Sala",
+        device_id="room-device",
+        sensor_id="room",
+        codec_id=codec.id,
+        interval_seconds=180,
+        mode="live",
+        enabled=True,
+    )
+
+    # Turning the switch on: one activation with the beep (0x40 + 19 = 0x53).
+    status = engine.activate(profile.id, NOW)
+    assert status.health == "ok"
+    assert len(sender.sent) == 1
+    assert _decode_midea_bytes(sender.sent[0][1])[2] == 0x53
+
+    # Every later update is silent (0xC0 + 19 = 0xD3), so no second beep.
+    _reading(database, 19.4, NOW + timedelta(seconds=175))
+    engine.tick(NOW + timedelta(seconds=180))
+    assert len(sender.sent) == 2
+    assert _decode_midea_bytes(sender.sent[1][1])[2] == 0xD3
+
+    engine.tick(NOW + timedelta(seconds=360))
+    assert len(sender.sent) == 3
+    assert _decode_midea_bytes(sender.sent[2][1])[2] == 0xD3
+    database.close()
 
 
 def test_live_profile_waits_between_activation_and_temperature_frames() -> None:
@@ -428,6 +554,73 @@ def test_a_new_activation_waits_for_the_rate_limit() -> None:
     database.close()
 
 
+def test_power_on_sends_activation_again_and_reports_health() -> None:
+    database, warm, off = _seed()
+    engine, sender = _engine(database)
+    codec = engine.add_codec(
+        name="Tabella",
+        type="lookup_table",
+        config={"rows": [{"temperature_c": 21, "frame_hex": frame_to_hex(warm)}]},
+    )
+    _reading(database, 21.4, NOW)
+    engine.add_profile(
+        name="Soggiorno",
+        device_id="room-device",
+        sensor_id="room",
+        codec_id=codec.id,
+        interval_seconds=60,
+        activation_code_id="off",
+        mode="live",
+        enabled=True,
+    )
+
+    engine.tick(NOW)
+    engine.tick(NOW + timedelta(seconds=20))
+    assert sender.sent == [("room-device", off), ("room-device", warm)]
+    sent = engine.status()[0]
+    assert sent.health == "ok"
+    assert sent.reported_c == 21
+    assert sent.sensor_c == 21.4
+
+    engine.power_on("room-device", NOW + timedelta(seconds=40))
+    assert sender.sent[-1] == ("room-device", off)
+    waiting = engine.status()[0]
+    assert waiting.health == "waiting"
+    assert waiting.detail == "activation"
+
+    engine.tick(NOW + timedelta(seconds=60))
+    assert sender.sent[-1] == ("room-device", warm)
+    assert engine.status()[0].health == "ok"
+    database.close()
+
+
+def test_turning_follow_back_on_does_not_wait_out_the_old_interval() -> None:
+    database, warm, _off = _seed()
+    engine, sender = _engine(database)
+    codec = engine.add_codec(
+        name="Tabella",
+        type="lookup_table",
+        config={"rows": [{"temperature_c": 21, "frame_hex": frame_to_hex(warm)}]},
+    )
+    _reading(database, 21, NOW)
+    profile = engine.add_profile(
+        name="Soggiorno",
+        device_id="room-device",
+        sensor_id="room",
+        codec_id=codec.id,
+        mode="live",
+        enabled=True,
+    )
+
+    engine.tick(NOW)
+    engine.set_enabled(profile.id, False)
+    engine.set_enabled(profile.id, True)
+    engine.tick(NOW + timedelta(seconds=21))
+
+    assert sender.sent == [("room-device", warm), ("room-device", warm)]
+    database.close()
+
+
 def test_a_disabled_profile_sends_nothing() -> None:
     database, warm, _off = _seed()
     engine, sender = _engine(database)
@@ -500,6 +693,8 @@ async def test_follow_me_profile_can_be_saved_over_http() -> None:
         profile_id = created.json()["id"]
         enabled = await client.post(f"/api/follow-me/{profile_id}/enable")
         assert enabled.json()["enabled"] is True
+        state = await client.get("/api/follow-me/status")
+        assert state.json()[0]["state"] == "running"
         other = await client.post(
             "/api/follow-me",
             json={
@@ -512,4 +707,6 @@ async def test_follow_me_profile_can_be_saved_over_http() -> None:
         )
         assert other.status_code == 409
         assert other.json()["translation_key"] == "errors.follow_me.conflict"
+        remaining = await client.get("/api/follow-me")
+        assert [item["name"] for item in remaining.json()] == ["Soggiorno"]
     database.close()

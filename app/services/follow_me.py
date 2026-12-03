@@ -1,7 +1,7 @@
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 from uuid import uuid4
 
 from app.adapters.storage import Database
@@ -14,9 +14,15 @@ from app.domain.errors import (
 )
 from app.domain.records import Codec, CodecType, FollowMeMode, FollowMeProfile
 from app.ir.frames import frame_from_hex
-from app.services.codecs import LookupTableCodec, SyntheticProtocolCodec, codec_for
+from app.runtime import EventHub
+from app.services.codecs import (
+    LookupTableCodec,
+    MideaFollowMeCodec,
+    codec_for,
+)
 
 FollowMeState = Literal["disabled", "running", "degraded", "error"]
+FollowMeHealth = Literal["off", "ok", "waiting", "problem"]
 RATE_LIMIT = timedelta(seconds=20)
 
 
@@ -25,6 +31,11 @@ class FollowMeStatus:
     profile_id: str
     state: FollowMeState
     detail: str | None = None
+    health: FollowMeHealth = "off"
+    sensor_c: float | None = None
+    reported_c: float | None = None
+    sent_at: str | None = None
+    activated_at: str | None = None
 
 
 @dataclass
@@ -35,6 +46,10 @@ class _Runtime:
     fallback_sent: bool = False
     state: FollowMeState = "disabled"
     detail: str | None = None
+    sensor_c: float | None = None
+    reported_c: float | None = None
+    sent_at: datetime | None = None
+    activated_at: datetime | None = None
 
 
 class FollowMeEngine:
@@ -46,19 +61,18 @@ class FollowMeEngine:
         database: Database,
         send: Callable[[str, bytes], None],
         clock: Clock,
+        events: EventHub | None = None,
     ) -> None:
         self._database = database
         self._send = send
         self._clock = clock
+        self._events = events
         self._runtime: dict[str, _Runtime] = {}
         self.planned: list[tuple[str, bytes]] = []
 
     def add_codec(self, *, name: str, type: CodecType, config: Mapping[str, object]) -> Codec:
         codec = Codec(id=uuid4().hex, name=name, type=type, config=config)
-        if codec.type == "lookup_table":
-            LookupTableCodec(codec.config)
-        else:
-            SyntheticProtocolCodec(codec.config)
+        codec_for(codec)
         self._database.add_codec(codec)
         return codec
 
@@ -69,7 +83,7 @@ class FollowMeEngine:
         device_id: str,
         sensor_id: str,
         codec_id: str,
-        interval_seconds: int = 180,
+        interval_seconds: int = 60,
         stale_after_seconds: int = 900,
         temp_min_c: float = -10,
         temp_max_c: float = 50,
@@ -99,10 +113,17 @@ class FollowMeEngine:
             enabled=False,
             fallback_code_id=fallback_code_id,
         )
+        if enabled:
+            self._ensure_only_profile(profile)
         self._database.add_profile(profile)
         if enabled:
             return self.set_enabled(profile.id, True)
         return profile
+
+    def delete_profile(self, profile_id: str) -> None:
+        self._require(profile_id)
+        self._database.delete_profile(profile_id)
+        self._runtime.pop(profile_id, None)
 
     def list_profiles(self) -> list[FollowMeProfile]:
         return self._database.list_profiles()
@@ -113,18 +134,40 @@ class FollowMeEngine:
             self._ensure_only_profile(profile)
         self._database.update_profile_enabled(profile.id, enabled)
         runtime = self._runtime.setdefault(profile.id, _Runtime())
-        if not enabled:
+        if enabled:
+            runtime.state = "running"
+            runtime.detail = None
+        else:
             runtime.state = "disabled"
             runtime.activation_sent = False
+            runtime.fallback_sent = False
+            runtime.last_temperature_at = None
             runtime.detail = None
         updated = self._require(profile.id)
         return updated
 
+    def activate(self, profile_id: str, now: datetime | None = None) -> FollowMeStatus:
+        profile = self._require(profile_id)
+        if not profile.enabled:
+            raise ValidationError("errors.follow_me.disabled", "Follow Me is off")
+        runtime = self._runtime.setdefault(profile.id, _Runtime())
+        runtime.activation_sent = False
+        runtime.last_temperature_at = None
+        self._advance(profile, runtime, self._clock.now() if now is None else now)
+        return self._status(profile.id, runtime)
+
+    def power_on(self, device_id: str, now: datetime | None = None) -> None:
+        moment = self._clock.now() if now is None else now
+        for profile in self._database.list_profiles():
+            if profile.device_id == device_id and profile.enabled:
+                self.activate(profile.id, moment)
+
     def status(self) -> list[FollowMeStatus]:
-        return [
-            FollowMeStatus(profile_id=profile_id, state=runtime.state, detail=runtime.detail)
-            for profile_id, runtime in self._runtime.items()
-        ]
+        live = {item.id for item in self._database.list_profiles()}
+        for profile_id in list(self._runtime):
+            if profile_id not in live:
+                del self._runtime[profile_id]
+        return [self._status(profile_id, runtime) for profile_id, runtime in self._runtime.items()]
 
     def tick(self, now: datetime | None = None) -> list[FollowMeStatus]:
         moment = self._clock.now() if now is None else now
@@ -147,42 +190,82 @@ class FollowMeEngine:
         return self._status(profile.id, runtime)
 
     def _advance(self, profile: FollowMeProfile, runtime: _Runtime, now: datetime) -> None:
+        codec = codec_for(_require_codec(self._database, profile.codec_id))
         if profile.activation_code_id and not runtime.activation_sent:
             if self._emit(profile, _code_frame(self._database, profile.activation_code_id), now):
                 runtime.activation_sent = True
+                runtime.activated_at = now
                 runtime.detail = "activation"
+                self._note(profile, "follow.activation")
             runtime.state = "running"
             return
         reading = self._database.latest_reading(profile.sensor_id)
+        if reading is not None:
+            runtime.sensor_c = reading.temperature_c
         if reading is None or now - reading.recorded_at > timedelta(
             seconds=profile.stale_after_seconds
         ):
             self._fallback(profile, runtime, now)
-            runtime.state = "degraded"
-            runtime.detail = "stale"
+            self._mark(profile, runtime, "degraded", "stale")
             return
         if not profile.temp_min_c <= reading.temperature_c <= profile.temp_max_c:
             self._fallback(profile, runtime, now)
-            runtime.state = "degraded"
-            runtime.detail = "range"
+            self._mark(profile, runtime, "degraded", "range")
             return
         runtime.fallback_sent = False
+        if isinstance(codec, MideaFollowMeCodec) and not runtime.activation_sent:
+            chosen = codec.match(reading.temperature_c, activate=True)
+            if chosen is None:
+                self._mark(profile, runtime, "degraded", "codec")
+                return
+            reported, frame = chosen
+            if self._emit(profile, frame, now):
+                runtime.activation_sent = True
+                runtime.activated_at = now
+                runtime.last_temperature_at = now
+                runtime.sent_at = now
+                runtime.reported_c = reported
+                runtime.state = "running"
+                runtime.detail = None
+                self._note(
+                    profile,
+                    "follow.activation",
+                    temperature_c=reported,
+                    sensor_c=reading.temperature_c,
+                )
+                self._note(
+                    profile,
+                    "follow.sent" if profile.mode == "live" else "follow.planned",
+                    temperature_c=reported,
+                    sensor_c=reading.temperature_c,
+                )
+            return
         if (
             runtime.last_temperature_at is not None
             and now - runtime.last_temperature_at < timedelta(seconds=profile.interval_seconds)
         ):
             return
-        frame = codec_for(_require_codec(self._database, profile.codec_id)).frame_for(
-            reading.temperature_c
-        )
-        if frame is None:
-            runtime.state = "degraded"
-            runtime.detail = "codec"
+        if isinstance(codec, (LookupTableCodec, MideaFollowMeCodec)):
+            chosen = codec.match(reading.temperature_c)
+        else:
+            synthetic = codec.frame_for(reading.temperature_c)
+            chosen = None if synthetic is None else (reading.temperature_c, synthetic)
+        if chosen is None:
+            self._mark(profile, runtime, "degraded", "codec")
             return
+        reported, frame = chosen
         if self._emit(profile, frame, now):
             runtime.last_temperature_at = now
+            runtime.sent_at = now
+            runtime.reported_c = reported
             runtime.state = "running"
             runtime.detail = None
+            self._note(
+                profile,
+                "follow.sent" if profile.mode == "live" else "follow.planned",
+                temperature_c=reported,
+                sensor_c=reading.temperature_c,
+            )
 
     def _fallback(self, profile: FollowMeProfile, runtime: _Runtime, now: datetime) -> None:
         if runtime.fallback_sent or profile.fallback_code_id is None:
@@ -201,6 +284,32 @@ class FollowMeEngine:
             self._send(profile.device_id, frame)
         return True
 
+    def _mark(
+        self,
+        profile: FollowMeProfile,
+        runtime: _Runtime,
+        state: FollowMeState,
+        detail: str,
+    ) -> None:
+        changed = runtime.state != state or runtime.detail != detail
+        runtime.state = state
+        runtime.detail = detail
+        if changed:
+            self._note(profile, f"follow.{detail}")
+
+    def _note(self, profile: FollowMeProfile, kind: str, **data: Any) -> None:
+        if self._events is None:
+            return
+        self._events.publish(
+            {
+                "type": kind,
+                "device_id": profile.device_id,
+                "profile_id": profile.id,
+                "sensor_id": profile.sensor_id,
+                **data,
+            }
+        )
+
     def _ensure_only_profile(self, profile: FollowMeProfile) -> None:
         for other in self._database.list_profiles():
             if other.id != profile.id and other.device_id == profile.device_id and other.enabled:
@@ -215,7 +324,26 @@ class FollowMeEngine:
         return profile
 
     def _status(self, profile_id: str, runtime: _Runtime) -> FollowMeStatus:
-        return FollowMeStatus(profile_id=profile_id, state=runtime.state, detail=runtime.detail)
+        return FollowMeStatus(
+            profile_id=profile_id,
+            state=runtime.state,
+            detail=runtime.detail,
+            health=_health(runtime),
+            sensor_c=runtime.sensor_c,
+            reported_c=runtime.reported_c,
+            sent_at=None if runtime.sent_at is None else runtime.sent_at.isoformat(),
+            activated_at=None if runtime.activated_at is None else runtime.activated_at.isoformat(),
+        )
+
+
+def _health(runtime: _Runtime) -> FollowMeHealth:
+    if runtime.state == "disabled":
+        return "off"
+    if runtime.state in {"error", "degraded"}:
+        return "problem"
+    if runtime.last_temperature_at is None:
+        return "waiting"
+    return "ok"
 
 
 def _code_frame(database: Database, code_id: str) -> bytes:

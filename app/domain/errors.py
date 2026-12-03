@@ -177,6 +177,15 @@ class SensorNotFound(AppError):
         super().__init__("The sensor does not exist.")
 
 
+class SensorInUse(AppError):
+    status_code = 409
+    code = "sensor_in_use"
+    translation_key = "errors.sensor.in_use"
+
+    def __init__(self) -> None:
+        super().__init__("Remove the Follow Me profile that uses this sensor first.")
+
+
 class SensorAdapterUnavailable(AppError):
     status_code = 501
     code = "sensor_unavailable"

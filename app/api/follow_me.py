@@ -26,7 +26,7 @@ class ProfileBody(BaseModel):
     device_id: str
     sensor_id: str
     codec_id: str
-    interval_seconds: int = 180
+    interval_seconds: int = 60
     stale_after_seconds: int = 900
     temp_min_c: float = -10
     temp_max_c: float = 50
@@ -56,6 +56,11 @@ class StatusResponse(BaseModel):
     profile_id: str
     state: str
     detail: str | None
+    health: str = "off"
+    sensor_c: float | None = None
+    reported_c: float | None = None
+    sent_at: str | None = None
+    activated_at: str | None = None
 
 
 class CaptureBody(BaseModel):
@@ -111,6 +116,16 @@ def create_profile(body: ProfileBody, request: Request) -> ProfileResponse:
     return _profile(profile)
 
 
+@router.delete("/follow-me/{profile_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_profile(profile_id: str, request: Request) -> None:
+    _engine(request).delete_profile(profile_id)
+
+
+@router.post("/follow-me/{profile_id}/activate")
+def activate_profile(profile_id: str, request: Request) -> StatusResponse:
+    return _status(_engine(request).activate(profile_id))
+
+
 @router.post("/follow-me/{profile_id}/enable")
 def enable_profile(profile_id: str, request: Request) -> ProfileResponse:
     return _profile(_engine(request).set_enabled(profile_id, True))
@@ -159,4 +174,13 @@ def _profile(profile: FollowMeProfile) -> ProfileResponse:
 
 
 def _status(item: FollowMeStatus) -> StatusResponse:
-    return StatusResponse(profile_id=item.profile_id, state=item.state, detail=item.detail)
+    return StatusResponse(
+        profile_id=item.profile_id,
+        state=item.state,
+        detail=item.detail,
+        health=item.health,
+        sensor_c=item.sensor_c,
+        reported_c=item.reported_c,
+        sent_at=item.sent_at,
+        activated_at=item.activated_at,
+    )

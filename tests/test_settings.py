@@ -9,30 +9,30 @@ from app.domain.settings import settings_from_mapping
 from app.main import create_app, serve
 
 
-def test_defaults_listen_on_loopback_with_the_fake_driver() -> None:
+def test_defaults_listen_on_the_lan_with_the_fake_driver() -> None:
     settings = settings_from_mapping({})
 
-    assert settings.host == "127.0.0.1"
+    assert settings.host == "0.0.0.0"
     assert settings.port == 8000
-    assert settings.allow_public_bind is False
+    assert settings.allow_public_bind is True
     assert settings.database_path == "data/irhub.sqlite3"
     assert settings.access_token is None
     assert settings.broadlink_driver == "fake"
     assert settings.log_level == "INFO"
-    assert settings.wifi_provisioning is False
+    assert settings.wifi_provisioning is True
     assert settings.status_interval_seconds == 30
     assert settings.sensor_retention_days == 30
 
 
-def test_wildcard_ipv4_host_is_refused_without_opt_in() -> None:
+def test_wildcard_ipv4_host_is_refused_when_public_bind_is_off() -> None:
     with pytest.raises(PublicBindError, match="ALLOW_PUBLIC_BIND"):
-        settings_from_mapping({"HOST": "0.0.0.0"})
+        settings_from_mapping({"HOST": "0.0.0.0", "ALLOW_PUBLIC_BIND": "0"})
 
 
 @pytest.mark.parametrize("host", ["::", "[::]", "::0", "0:0:0:0:0:0:0:0", "0000::"])
-def test_wildcard_ipv6_host_is_refused_without_opt_in(host: str) -> None:
+def test_wildcard_ipv6_host_is_refused_when_public_bind_is_off(host: str) -> None:
     with pytest.raises(PublicBindError, match="ALLOW_PUBLIC_BIND"):
-        settings_from_mapping({"HOST": host})
+        settings_from_mapping({"HOST": host, "ALLOW_PUBLIC_BIND": "0"})
 
 
 @pytest.mark.parametrize("flag", ["1", "true", "YES", "on"])
@@ -48,6 +48,7 @@ def test_public_bind_flag_can_stay_disabled(flag: str) -> None:
     settings = settings_from_mapping({"ALLOW_PUBLIC_BIND": flag})
 
     assert settings.allow_public_bind is False
+    assert settings.host == "127.0.0.1"
 
 
 def test_public_bind_flag_must_be_a_known_boolean() -> None:
@@ -79,7 +80,9 @@ def test_status_interval_must_be_a_positive_integer(value: str) -> None:
         settings_from_mapping({"STATUS_INTERVAL_SECONDS": value})
 
 
-def test_wifi_provisioning_is_enabled_only_by_an_explicit_flag() -> None:
+def test_wifi_provisioning_is_on_unless_turned_off() -> None:
+    assert settings_from_mapping({}).wifi_provisioning is True
+    assert settings_from_mapping({"WIFI_PROVISIONING": "0"}).wifi_provisioning is False
     assert settings_from_mapping({"WIFI_PROVISIONING": "yes"}).wifi_provisioning is True
 
 
@@ -155,7 +158,7 @@ def test_serve_starts_uvicorn_on_the_configured_address(monkeypatch) -> None:
 
     serve(settings_from_mapping({"PORT": "9000", "LOG_LEVEL": "WARNING"}))
 
-    assert captured["host"] == "127.0.0.1"
+    assert captured["host"] == "0.0.0.0"
     assert captured["port"] == 9000
     assert captured["log_level"] == "warning"
     app = captured["app"]

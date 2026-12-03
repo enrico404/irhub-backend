@@ -21,11 +21,22 @@ class RemoteResponse(BaseModel):
     name: str
     icon: str
     sort_order: int
+    sensor_id: str | None = None
+    target_c: int = 22
+    fan_level: str = "auto"
+
+
+class RemoteUpdateRequest(BaseModel):
+    name: str | None = None
+    sensor_id: str | None = None
+    clear_sensor: bool = False
+    target_c: int | None = Field(default=None, ge=16, le=30)
+    fan_level: str | None = None
 
 
 class LearnRequest(BaseModel):
     name: str
-    timeout: float = Field(default=30, ge=1, le=60)
+    timeout: float = Field(default=30, ge=1, le=600)
 
 
 class CodeResponse(BaseModel):
@@ -64,6 +75,9 @@ def _remote(remote: Remote) -> RemoteResponse:
         name=remote.name,
         icon=remote.icon,
         sort_order=remote.sort_order,
+        sensor_id=remote.sensor_id,
+        target_c=remote.target_c,
+        fan_level=remote.fan_level,
     )
 
 
@@ -91,8 +105,17 @@ def create_remote(device_id: str, body: RemoteRequest, request: Request) -> Remo
 
 
 @router.patch("/remotes/{remote_id}")
-def update_remote(remote_id: str, body: RemoteRequest, request: Request) -> RemoteResponse:
-    return _remote(_service(request).update_remote(remote_id, name=body.name))
+def update_remote(remote_id: str, body: RemoteUpdateRequest, request: Request) -> RemoteResponse:
+    return _remote(
+        _service(request).update_remote(
+            remote_id,
+            name=body.name,
+            sensor_id=body.sensor_id,
+            clear_sensor=body.clear_sensor,
+            target_c=body.target_c,
+            fan_level=body.fan_level,
+        )
+    )
 
 
 @router.delete("/remotes/{remote_id}", status_code=status.HTTP_204_NO_CONTENT)

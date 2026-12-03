@@ -15,7 +15,7 @@ def test_python_module_serves_on_the_configured_address(monkeypatch) -> None:
 
     runpy.run_module("app", run_name="__main__")
 
-    assert captured["host"] == "127.0.0.1"
+    assert captured["host"] == "0.0.0.0"
     assert captured["port"] == 8000
     app = captured["app"]
     assert hasattr(app, "state")

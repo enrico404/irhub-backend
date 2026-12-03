@@ -145,8 +145,22 @@ class Database:
 
     def add_remote(self, remote: Remote) -> None:
         self._execute(
-            "INSERT INTO remotes (id, device_id, name, icon, sort_order) VALUES (?, ?, ?, ?, ?)",
-            (remote.id, remote.device_id, remote.name, remote.icon, remote.sort_order),
+            """
+            INSERT INTO remotes (
+                id, device_id, name, icon, sort_order, sensor_id, target_c, fan_level
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                remote.id,
+                remote.device_id,
+                remote.name,
+                remote.icon,
+                remote.sort_order,
+                remote.sensor_id,
+                remote.target_c,
+                remote.fan_level,
+            ),
         )
 
     def get_remote(self, remote_id: str) -> Remote | None:
@@ -162,8 +176,21 @@ class Database:
 
     def update_remote(self, remote: Remote) -> None:
         self._execute(
-            "UPDATE remotes SET name = ?, icon = ?, sort_order = ? WHERE id = ?",
-            (remote.name, remote.icon, remote.sort_order, remote.id),
+            """
+            UPDATE remotes
+            SET name = ?, icon = ?, sort_order = ?, sensor_id = ?, target_c = ?,
+                fan_level = ?
+            WHERE id = ?
+            """,
+            (
+                remote.name,
+                remote.icon,
+                remote.sort_order,
+                remote.sensor_id,
+                remote.target_c,
+                remote.fan_level,
+                remote.id,
+            ),
         )
 
     def delete_remote(self, remote_id: str) -> None:
@@ -222,6 +249,24 @@ class Database:
     def delete_routine(self, routine_id: str) -> None:
         self._execute("DELETE FROM routines WHERE id = ?", (routine_id,))
 
+    def update_routine(self, routine: Routine) -> None:
+        self._execute(
+            """
+            UPDATE routines
+            SET name = ?, enabled = ?, timezone = ?, missed_policy = ?,
+                recover_within_minutes = ?
+            WHERE id = ?
+            """,
+            (
+                routine.name,
+                int(routine.enabled),
+                routine.timezone,
+                routine.missed_policy,
+                routine.recover_within_minutes,
+                routine.id,
+            ),
+        )
+
     def list_routines(self) -> list[Routine]:
         return [_routine(row) for row in self._all("SELECT * FROM routines ORDER BY name, id")]
 
@@ -243,10 +288,13 @@ class Database:
 
     def list_triggers(self, routine_id: str) -> list[RoutineTrigger]:
         rows = self._all(
-            "SELECT * FROM routine_triggers WHERE routine_id = ? ORDER BY id",
+            "SELECT * FROM routine_triggers WHERE routine_id = ? ORDER BY hour, minute, id",
             (routine_id,),
         )
         return [_trigger(row) for row in rows]
+
+    def delete_triggers(self, routine_id: str) -> None:
+        self._execute("DELETE FROM routine_triggers WHERE routine_id = ?", (routine_id,))
 
     def add_step(self, step: RoutineStep) -> None:
         self._execute(
@@ -263,6 +311,9 @@ class Database:
             (routine_id,),
         )
         return [_step(row) for row in rows]
+
+    def delete_steps(self, routine_id: str) -> None:
+        self._execute("DELETE FROM routine_steps WHERE routine_id = ?", (routine_id,))
 
     def add_run(self, run: RoutineRun) -> None:
         self._execute(
@@ -370,6 +421,9 @@ class Database:
             ),
         )
 
+    def delete_profile(self, profile_id: str) -> None:
+        self._execute("DELETE FROM follow_me_profiles WHERE id = ?", (profile_id,))
+
     def update_profile_enabled(self, profile_id: str, enabled: bool) -> None:
         self._execute(
             "UPDATE follow_me_profiles SET enabled = ? WHERE id = ?",
@@ -387,6 +441,14 @@ class Database:
         if row is None:
             return None
         return str(row["outcome"])
+
+    def list_slots(self, trigger_id: str) -> dict[str, str]:
+        """Every decided occurrence of one trigger, keyed by local date."""
+        rows = self._all(
+            "SELECT local_date, outcome FROM scheduler_slots WHERE trigger_id = ?",
+            (trigger_id,),
+        )
+        return {str(row["local_date"]): str(row["outcome"]) for row in rows}
 
     def put_slot(self, routine_id: str, trigger_id: str, local_date: str, outcome: str) -> None:
         self._execute(
@@ -486,12 +548,16 @@ def _device(row: sqlite3.Row) -> Device:
 
 
 def _remote(row: sqlite3.Row) -> Remote:
+    keys = row.keys()
     return Remote(
         id=row["id"],
         device_id=row["device_id"],
         name=row["name"],
         icon=row["icon"],
         sort_order=row["sort_order"],
+        sensor_id=row["sensor_id"] if "sensor_id" in keys else None,
+        target_c=row["target_c"] if "target_c" in keys else 22,
+        fan_level=row["fan_level"] if "fan_level" in keys else "auto",
     )
 
 

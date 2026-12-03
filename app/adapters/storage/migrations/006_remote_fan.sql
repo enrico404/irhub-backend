@@ -1,0 +1,1 @@
+ALTER TABLE remotes ADD COLUMN fan_level TEXT NOT NULL DEFAULT 'auto';

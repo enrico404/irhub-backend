@@ -109,6 +109,31 @@ def test_device_round_trip_and_reopen(tmp_path) -> None:
     again.close()
 
 
+def test_the_chosen_fan_speed_survives_a_reopen(tmp_path) -> None:
+    path = tmp_path / "irhub.sqlite3"
+    db = Database(str(path))
+    db.add_device(_device())
+    db.add_remote(_remote())
+    for level in ("3", "auto"):
+        saved = Remote(
+            id="rem-1",
+            device_id="dev-1",
+            name="Clima",
+            icon="remote",
+            sort_order=1,
+            fan_level=level,
+        )
+        db.update_remote(saved)
+        assert db.get_remote("rem-1").fan_level == level  # type: ignore[union-attr]
+    db.close()
+
+    again = Database(str(path))
+    loaded = again.get_remote("rem-1")
+    assert loaded is not None
+    assert loaded.fan_level == "auto"
+    again.close()
+
+
 def test_deleting_a_device_removes_its_remote_and_codes(database: Database) -> None:
     database.add_device(_device())
     database.add_remote(_remote())

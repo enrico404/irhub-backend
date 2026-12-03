@@ -1,6 +1,6 @@
 [project]
 name = "irhub-backend"
-version = "0.1.0"
+version = "1.0.0"
 description = "Local API for BroadLink RM3 mini and RM4 mini remotes."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -8,6 +8,7 @@ dependencies = [
     "broadlink>=0.19.0",
     "fastapi>=0.165.0",
     "python-dotenv>=1.2.4",
+    "tapo>=0.13.0",
     "tzdata>=2026.6",
     "uvicorn>=0.55.0",
     "websockets>=17.4",
@@ -53,7 +54,7 @@ mypy_path = "."
 warn_unused_configs = true
 
 [[tool.mypy.overrides]]
-module = ["broadlink"]
+module = ["broadlink", "tapo", "tapo.*"]
 ignore_missing_imports = true
 
 [tool.coverage.run]

@@ -179,6 +179,8 @@ def test_trigger_sorts_weekdays_and_rejects_an_empty_set() -> None:
         ("wait", {"seconds": 5}),
         ("follow_me_enable", {"profile_id": "pro-1"}),
         ("follow_me_disable", {"profile_id": "pro-1"}),
+        ("send_code_name", {"remote_id": "rem-1", "name": "power"}),
+        ("climate_temp", {"remote_id": "rem-1", "temperature_c": 22}),
     ],
 )
 def test_routine_steps_accept_known_parameter_shapes(
@@ -193,6 +195,37 @@ def test_routine_steps_accept_known_parameter_shapes(
     )
 
     assert step.params == params
+
+
+@pytest.mark.parametrize("temperature", [15, 31, True, 22.5])
+def test_a_climate_step_only_accepts_a_degree_it_can_send(temperature: object) -> None:
+    with pytest.raises(ValidationError):
+        RoutineStep(
+            id="step-1",
+            routine_id="rou-1",
+            position=0,
+            type="climate_temp",
+            params={"remote_id": "rem-1", "temperature_c": temperature},
+        )
+
+
+def test_a_named_code_step_needs_a_remote_and_a_name() -> None:
+    with pytest.raises(ValidationError):
+        RoutineStep(
+            id="step-1",
+            routine_id="rou-1",
+            position=0,
+            type="send_code_name",
+            params={"remote_id": "rem-1"},
+        )
+    with pytest.raises(ValidationError):
+        RoutineStep(
+            id="step-1",
+            routine_id="rou-1",
+            position=0,
+            type="send_code_name",
+            params={"remote_id": "rem-1", "name": "  "},
+        )
 
 
 def test_routine_step_rejects_unknown_parameters() -> None:

@@ -96,6 +96,25 @@ def test_push_and_manual_readings_are_kept_for_one_day() -> None:
     database.close()
 
 
+def test_a_small_temperature_change_still_notifies_the_frontend() -> None:
+    """19.7 to 19.9 is a real change: the screen must be told to reload."""
+    clock = FrozenClock(datetime(2026, 12, 2, 8, 0, tzinfo=UTC))
+    hub = EventHub()
+    queue = hub.subscribe()
+    database, _client, service = _service(clock=clock, events=hub)
+    sensor = service.add_sensor(name="Sala", adapter_type="push")
+
+    service.record(sensor.id, temperature_c=19.7)
+    clock.moment = clock.moment + timedelta(minutes=1)
+    service.record(sensor.id, temperature_c=19.9)
+
+    assert queue.get_nowait()["type"] == "sensor.reading"
+    second = queue.get_nowait()
+    assert second["type"] == "sensor.reading"
+    assert second["temperature_c"] == pytest.approx(19.9)
+    database.close()
+
+
 def test_http_poll_reads_configured_fields_and_rejects_unsafe_urls() -> None:
     http = FakeHttp(
         {"temp_c": 19.25, "rh": 55},
@@ -308,3 +327,280 @@ async def test_sensor_push_over_http(api_client: httpx.AsyncClient) -> None:
     )
     assert refused.status_code == 501
     assert refused.json()["translation_key"] == "errors.sensor.ble"
+
+
+class FakeTapo:
+    def __init__(self, temperature_c: float = 21.4) -> None:
+        self.temperature_c = temperature_c
+        self.calls: list[tuple[str, str, str]] = []
+
+    def hubs(self, timeout: float) -> list[object]:
+        del timeout
+        from app.adapters.sensors.tapo import TapoHub
+
+        return [TapoHub(ip="192.168.1.84", mac="aa:bb:cc:dd:ee:02", model="H100", name="H100")]
+
+    def children(self, host: str, username: str, password: str) -> list[object]:
+        self.calls.append((host, username, password))
+        from app.adapters.sensors.tapo import TapoChild
+
+        return [
+            TapoChild(
+                child_id="child-1",
+                name="Soggiorno",
+                model="T310",
+                temperature_c=self.temperature_c,
+                humidity_pct=48,
+            )
+        ]
+
+
+def test_tapo_sensors_can_be_chosen_and_polled() -> None:
+    database = Database(":memory:")
+    tapo = FakeTapo()
+    service = SensorService(
+        database=database,
+        http=FakeHttp(),
+        tapo=tapo,
+        clock=FrozenClock(datetime(2026, 12, 2, 12, 0, tzinfo=UTC)),
+        events=EventHub(),
+    )
+
+    found = service.discover_tapo(
+        host="192.168.1.50",
+        username="casa@example.com",
+        password="secret-tapo",
+    )
+
+    assert found[0].name == "Soggiorno"
+    assert found[0].temperature_c == 21.4
+    assert tapo.calls == [("192.168.1.50", "casa@example.com", "secret-tapo")]
+    sensor = service.add_sensor(
+        name="Soggiorno",
+        adapter_type="tapo",
+        config={
+            "host": "192.168.1.50",
+            "username": "casa@example.com",
+            "password": "secret-tapo",
+            "child_id": "child-1",
+        },
+    )
+    reading = service.poll(sensor.id)
+    assert reading.temperature_c == 21.4
+    assert reading.humidity_pct == 48
+    service.poll_saved()
+    assert len(tapo.calls) == 3
+    database.close()
+
+
+@pytest.mark.asyncio
+async def test_a_saved_tapo_password_is_not_sent_back() -> None:
+    database = Database(":memory:")
+    app = create_app(settings_from_mapping({"ACCESS_TOKEN": "local-secret"}), database=database)
+    app.state.sensors = SensorService(
+        database=database,
+        http=FakeHttp(),
+        tapo=FakeTapo(),
+        events=EventHub(),
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        client.headers["Authorization"] = "Bearer local-secret"
+        created = await client.post(
+            "/api/sensors",
+            json={
+                "name": "Soggiorno",
+                "adapter_type": "tapo",
+                "config": {
+                    "host": "192.168.1.50",
+                    "username": "casa@example.com",
+                    "password": "secret-tapo",
+                    "child_id": "child-1",
+                },
+            },
+        )
+        assert created.status_code == 201
+        assert "password" not in created.json()["config"]
+        assert created.json()["config"]["password_set"] is True
+        found = await client.post(
+            "/api/sensors/tapo",
+            json={
+                "host": "192.168.1.50",
+                "username": "casa@example.com",
+                "password": "secret-tapo",
+            },
+        )
+        assert found.status_code == 200
+        assert found.json()[0]["child_id"] == "child-1"
+        assert "secret-tapo" not in found.text
+        remembered = await client.post(
+            "/api/sensors/tapo",
+            json={"host": "192.168.1.50", "username": "casa@example.com", "password": ""},
+        )
+        assert remembered.status_code == 200
+        assert remembered.json()[0]["child_id"] == "child-1"
+        account = await client.get("/api/sensors/tapo/account")
+        assert account.json() == {
+            "host": "192.168.1.50",
+            "username": "casa@example.com",
+            "password_set": True,
+        }
+        assert "secret-tapo" not in account.text
+        hubs = await client.post("/api/sensors/tapo/hubs", json={"timeout": 5})
+        assert hubs.status_code == 200
+        assert hubs.json() == [
+            {
+                "ip": "192.168.1.84",
+                "mac": "aa:bb:cc:dd:ee:02",
+                "model": "H100",
+                "name": "H100",
+            }
+        ]
+    database.close()
+
+
+def test_two_tapo_sensors_on_one_hub_are_read_together() -> None:
+    database = Database(":memory:")
+    tapo = FakeTapo()
+    tapo.children = lambda host, username, password: _two_children(tapo, host, username, password)  # type: ignore[method-assign]
+    service = SensorService(database=database, http=FakeHttp(), tapo=tapo, events=EventHub())
+    for child_id, name in (("child-1", "Soggiorno"), ("child-2", "Camera")):
+        service.add_sensor(
+            name=name,
+            adapter_type="tapo",
+            config={
+                "host": "192.168.1.50",
+                "username": "casa@example.com",
+                "password": "secret-tapo",
+                "child_id": child_id,
+            },
+        )
+
+    service.poll_saved()
+
+    assert len(tapo.calls) == 1
+    stored = {
+        item.id: service.readings(item.id)[0].temperature_c for item in database.list_sensors()
+    }
+    assert set(stored.values()) == {21.4, 19.0}
+    database.close()
+
+
+def _two_children(tapo: FakeTapo, host: str, username: str, password: str) -> list[object]:
+    tapo.calls.append((host, username, password))
+    from app.adapters.sensors.tapo import TapoChild
+
+    return [
+        TapoChild("child-1", "Soggiorno", "T310", 21.4, 48),
+        TapoChild("child-2", "Camera", "T315", 19.0, 40),
+    ]
+
+
+def test_a_failing_sensor_is_logged_once_until_it_recovers() -> None:
+    database = Database(":memory:")
+    tapo = FakeTapo()
+    tapo.fail = True
+
+    def children(host: str, username: str, password: str) -> list[object]:
+        tapo.calls.append((host, username, password))
+        if tapo.fail:
+            raise SensorPollFailed()
+        return FakeTapo.children(tapo, host, username, password)
+
+    tapo.children = children  # type: ignore[method-assign]
+    seen: list[dict[str, object]] = []
+    hub = EventHub()
+    hub.listen(seen.append)
+    service = SensorService(database=database, http=FakeHttp(), tapo=tapo, events=hub)
+    sensor = service.add_sensor(
+        name="Soggiorno",
+        adapter_type="tapo",
+        config={
+            "host": "192.168.1.50",
+            "username": "casa@example.com",
+            "password": "secret-tapo",
+            "child_id": "child-1",
+        },
+    )
+
+    service.poll_saved()
+    service.poll_saved()
+    tapo.fail = False
+    service.poll_saved()
+    tapo.fail = True
+    service.poll_saved()
+
+    failed = [item for item in seen if item.get("type") == "sensor.poll_failed"]
+    assert len(failed) == 2
+    assert failed[0]["sensor_id"] == sensor.id
+    database.close()
+
+
+@pytest.mark.asyncio
+async def test_http_headers_are_not_returned() -> None:
+    database = Database(":memory:")
+    app = create_app(settings_from_mapping({"ACCESS_TOKEN": "local-secret"}), database=database)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        client.headers["Authorization"] = "Bearer local-secret"
+        created = await client.post(
+            "/api/sensors",
+            json={
+                "name": "HTTP",
+                "adapter_type": "http_json",
+                "config": {
+                    "url": "http://sensor.local/status",
+                    "headers": {"Authorization": "Bearer sensor-token"},
+                },
+            },
+        )
+        assert created.status_code == 201
+        assert "sensor-token" not in created.text
+        assert created.json()["config"]["headers"]["Authorization"] == "***"
+    database.close()
+
+
+def test_a_sensor_used_by_follow_cannot_be_deleted() -> None:
+    from app.domain.records import Codec, Device, FollowMeProfile
+
+    database = Database(":memory:")
+    now = datetime(2026, 12, 2, tzinfo=UTC)
+    database.add_device(
+        Device(
+            id="room-device",
+            name="Sala",
+            ip="192.168.1.20",
+            mac="aa:bb:cc:dd:ee:01",
+            model="rm4_mini",
+            devtype=0x51DA,
+            auth_state="authenticated",
+            last_seen_at=None,
+            created_at=now,
+        )
+    )
+    database.add_codec(Codec(id="cod-1", name="Tabella", type="lookup_table", config={"rows": []}))
+    service = SensorService(database=database, http=FakeHttp(), events=EventHub())
+    sensor = service.add_sensor(name="Stanza", adapter_type="manual")
+    database.add_profile(
+        FollowMeProfile(
+            id="pro-1",
+            name="Segui",
+            device_id="room-device",
+            sensor_id=sensor.id,
+            codec_id="cod-1",
+            interval_seconds=180,
+            stale_after_seconds=900,
+            temp_min_c=-10,
+            temp_max_c=50,
+            activation_code_id=None,
+            mode="dry_run",
+            enabled=False,
+        )
+    )
+
+    with pytest.raises(Exception) as caught:
+        service.delete_sensor(sensor.id)
+
+    assert getattr(caught.value, "translation_key", None) == "errors.sensor.in_use"
+    assert service.list_sensors()[0].id == sensor.id
+    database.close()

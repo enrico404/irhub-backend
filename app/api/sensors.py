@@ -1,8 +1,9 @@
 from datetime import datetime
+from math import isfinite
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.api.devices import require_access
 from app.domain.records import AdapterType, Reading, Sensor
@@ -42,12 +43,23 @@ def _service(request: Request) -> SensorService:
     return service
 
 
+def _public_config(config: dict[str, Any]) -> dict[str, Any]:
+    visible = dict(config)
+    if "password" in visible:
+        visible["password_set"] = bool(visible["password"])
+        del visible["password"]
+    headers = visible.get("headers")
+    if isinstance(headers, dict):
+        visible["headers"] = {str(key): "***" for key in headers}
+    return visible
+
+
 def _sensor(sensor: Sensor) -> SensorResponse:
     return SensorResponse(
         id=sensor.id,
         name=sensor.name,
         adapter_type=sensor.adapter_type,
-        config=dict(sensor.config),
+        config=_public_config(dict(sensor.config)),
     )
 
 
@@ -59,6 +71,86 @@ def _reading(reading: Reading) -> ReadingResponse:
         humidity_pct=reading.humidity_pct,
         recorded_at=reading.recorded_at,
     )
+
+
+class TapoDiscoverRequest(BaseModel):
+    host: str
+    username: str
+    password: str = ""
+
+
+class TapoAccountResponse(BaseModel):
+    host: str
+    username: str
+    password_set: bool
+
+
+class TapoHubDiscoverRequest(BaseModel):
+    timeout: float = Field(default=5, ge=1, le=30)
+
+    @field_validator("timeout")
+    @classmethod
+    def timeout_is_finite(cls, value: float) -> float:
+        if not isfinite(value):
+            raise ValueError("timeout must be finite")
+        return value
+
+
+class TapoHubResponse(BaseModel):
+    ip: str
+    mac: str
+    model: str
+    name: str
+
+
+class TapoChildResponse(BaseModel):
+    child_id: str
+    name: str
+    model: str
+    temperature_c: float | None
+    humidity_pct: float | None
+
+
+@router.get("/tapo/account")
+def saved_tapo_account(request: Request) -> TapoAccountResponse | None:
+    account = _service(request).tapo_account()
+    if account is None:
+        return None
+    host, username = account
+    return TapoAccountResponse(host=host, username=username, password_set=True)
+
+
+@router.post("/tapo/hubs")
+def discover_tapo_hubs(body: TapoHubDiscoverRequest, request: Request) -> list[TapoHubResponse]:
+    found = _service(request).discover_hubs(body.timeout)
+    return [
+        TapoHubResponse(
+            ip=item.ip,
+            mac=item.mac,
+            model=item.model,
+            name=item.name,
+        )
+        for item in found
+    ]
+
+
+@router.post("/tapo")
+def discover_tapo(body: TapoDiscoverRequest, request: Request) -> list[TapoChildResponse]:
+    children = _service(request).discover_tapo(
+        host=body.host,
+        username=body.username,
+        password=body.password,
+    )
+    return [
+        TapoChildResponse(
+            child_id=item.child_id,
+            name=item.name,
+            model=item.model,
+            temperature_c=item.temperature_c,
+            humidity_pct=item.humidity_pct,
+        )
+        for item in children
+    ]
 
 
 @router.get("")

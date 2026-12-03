@@ -10,8 +10,15 @@ from app.ir.frames import IrFrameError, decode_pulses, frame_from_hex, frame_to_
 DeviceModel = Literal["rm3_mini", "rm4_mini", "unknown"]
 AuthState = Literal["unknown", "authenticated", "locked", "failed"]
 MissedPolicy = Literal["skip", "recover"]
-StepType = Literal["send_code", "wait", "follow_me_enable", "follow_me_disable"]
-AdapterType = Literal["push", "http_json", "manual", "ble"]
+StepType = Literal[
+    "send_code",
+    "send_code_name",
+    "climate_temp",
+    "wait",
+    "follow_me_enable",
+    "follow_me_disable",
+]
+AdapterType = Literal["push", "http_json", "manual", "ble", "tapo"]
 CodecType = Literal["lookup_table", "protocol"]
 FollowMeMode = Literal["live", "dry_run"]
 RunOutcome = Literal["success", "failed", "skipped"]
@@ -19,8 +26,17 @@ EventLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
 
 _MODELS = frozenset({"rm3_mini", "rm4_mini", "unknown"})
 _AUTH_STATES = frozenset({"unknown", "authenticated", "locked", "failed"})
-_STEP_TYPES = frozenset({"send_code", "wait", "follow_me_enable", "follow_me_disable"})
-_ADAPTERS = frozenset({"push", "http_json", "manual", "ble"})
+_STEP_TYPES = frozenset(
+    {
+        "send_code",
+        "send_code_name",
+        "climate_temp",
+        "wait",
+        "follow_me_enable",
+        "follow_me_disable",
+    }
+)
+_ADAPTERS = frozenset({"push", "http_json", "manual", "ble", "tapo"})
 _CODEC_TYPES = frozenset({"lookup_table", "protocol"})
 _MODES = frozenset({"live", "dry_run"})
 _OUTCOMES = frozenset({"success", "failed", "skipped"})
@@ -31,6 +47,7 @@ _STEP_FIELDS = {
     "follow_me_enable": "profile_id",
     "follow_me_disable": "profile_id",
 }
+_TEMPERATURES = frozenset(range(16, 31))
 
 
 def _fail(key: str, message: str) -> ValidationError:
@@ -125,7 +142,18 @@ class Device:
 
 
 class Remote:
-    def __init__(self, *, id: str, device_id: str, name: str, icon: str, sort_order: int) -> None:
+    def __init__(
+        self,
+        *,
+        id: str,
+        device_id: str,
+        name: str,
+        icon: str,
+        sort_order: int,
+        sensor_id: str | None = None,
+        target_c: int = 22,
+        fan_level: str = "auto",
+    ) -> None:
         self.id = _identifier(id)
         self.device_id = _identifier(device_id)
         self.name = _name(name, key="errors.remote.name")
@@ -133,6 +161,13 @@ class Remote:
         if type_of(sort_order) is not int or sort_order < 0:
             raise _fail("errors.remote.order", "Sort order cannot be negative")
         self.sort_order = sort_order
+        self.sensor_id = None if sensor_id is None else _identifier(sensor_id)
+        if type_of(target_c) is not int or not 16 <= target_c <= 30:
+            raise _fail("errors.remote.target", "Target temperature must be between 16 and 30")
+        self.target_c = target_c
+        if fan_level not in {"auto", "1", "2", "3"}:
+            raise _fail("errors.remote.fan", "Fan level must be auto, 1, 2, or 3")
+        self.fan_level = fan_level
 
 
 class Code:
@@ -404,6 +439,22 @@ class Event:
 
 
 def _step_params(step_type: str, params: Mapping[str, object]) -> dict[str, object]:
+    if step_type == "send_code_name":
+        if set(params) != {"remote_id", "name"}:
+            raise _fail("errors.step.params", "Step parameters do not match the step type")
+        return {
+            "remote_id": _step_reference(params["remote_id"]),
+            "name": _step_reference(params["name"]),
+        }
+    if step_type == "climate_temp":
+        if set(params) != {"remote_id", "temperature_c"}:
+            raise _fail("errors.step.params", "Step parameters do not match the step type")
+        temperature = params["temperature_c"]
+        if type_of(temperature) is not int or temperature not in _TEMPERATURES:
+            raise _fail(
+                "errors.step.params", "The temperature must be a whole number from 16 to 30"
+            )
+        return {"remote_id": _step_reference(params["remote_id"]), "temperature_c": temperature}
     field = _STEP_FIELDS[step_type]
     if set(params) != {field}:
         raise _fail("errors.step.params", "Step parameters do not match the step type")
@@ -412,6 +463,10 @@ def _step_params(step_type: str, params: Mapping[str, object]) -> dict[str, obje
         if type_of(value) is not int or value < 1:
             raise _fail("errors.step.params", "Wait duration must be a positive number of seconds")
         return {field: value}
+    return {field: _step_reference(value)}
+
+
+def _step_reference(value: object) -> str:
     if not isinstance(value, str) or not value.strip():
         raise _fail("errors.step.params", "Step reference is required")
-    return {field: value.strip()}
+    return value.strip()

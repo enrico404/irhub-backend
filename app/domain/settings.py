@@ -29,12 +29,13 @@ class Settings:
 
 
 def settings_from_mapping(values: Mapping[str, str]) -> Settings:
-    allow_public_bind = _parse_bool(
-        values.get("ALLOW_PUBLIC_BIND", "0"),
-        name="ALLOW_PUBLIC_BIND",
-    )
+    if "ALLOW_PUBLIC_BIND" in values:
+        allow_public_bind = _parse_bool(values["ALLOW_PUBLIC_BIND"], name="ALLOW_PUBLIC_BIND")
+    else:
+        allow_public_bind = True
+    default_host = "0.0.0.0" if allow_public_bind else "127.0.0.1"
     return Settings(
-        host=_parse_host(values.get("HOST", "127.0.0.1"), allow_public_bind=allow_public_bind),
+        host=_parse_host(values.get("HOST", default_host), allow_public_bind=allow_public_bind),
         port=_parse_port(values.get("PORT", "8000")),
         allow_public_bind=allow_public_bind,
         database_path=_parse_database_path(values.get("DATABASE_PATH", _DEFAULT_DATABASE_PATH)),
@@ -42,7 +43,7 @@ def settings_from_mapping(values: Mapping[str, str]) -> Settings:
         broadlink_driver=_parse_driver(values.get("BROADLINK_DRIVER", "fake")),
         log_level=_parse_log_level(values.get("LOG_LEVEL", "INFO")),
         wifi_provisioning=_parse_bool(
-            values.get("WIFI_PROVISIONING", "0"),
+            values.get("WIFI_PROVISIONING", "1"),
             name="WIFI_PROVISIONING",
         ),
         status_interval_seconds=_parse_positive_int(

@@ -124,6 +124,10 @@ class DeviceService:
                 seen = now
                 event = {"type": "device.online", "device_id": device.id}
             self._database.update_device_status(device.id, auth_state=state, last_seen_at=seen)
+            if state == device.auth_state:
+                continue
+            if state in {"failed", "locked"}:
+                event["level"] = "WARNING"
             events.append(event)
             self._emit(event)
         return events

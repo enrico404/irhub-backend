@@ -207,9 +207,10 @@ def test_learn_and_send_round_trip_on_the_fake_driver() -> None:
 
 def test_refresh_marks_a_reachable_device_online() -> None:
     database = Database(":memory:")
+    driver = FakeDriver([RM4])
     service = DeviceService(
         database=database,
-        driver=FakeDriver([RM4]),
+        driver=driver,
         events=EventHub(),
     )
     device = service.add_device(ip=RM4.ip, name="Soggiorno")
@@ -220,7 +221,12 @@ def test_refresh_marks_a_reachable_device_online() -> None:
     assert stored is not None
     assert stored.auth_state == "authenticated"
     assert stored.last_seen_at is not None
-    assert events[0]["type"] == "device.online"
+    assert events == []
+    driver.reachable.remove(RM4.mac)
+    assert service.refresh()[0]["type"] == "device.offline"
+    driver.reachable.add(RM4.mac)
+    assert service.refresh()[0]["type"] == "device.online"
+    assert service.refresh() == []
     database.close()
 
 
@@ -304,6 +310,8 @@ def test_wifi_inputs_that_do_not_fit_the_packet_are_rejected() -> None:
 
 
 def test_prepare_rebuilds_a_saved_device_without_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+
     class Generated:
         host = ("192.168.1.20", 80)
         is_locked = False
@@ -311,12 +319,58 @@ def test_prepare_rebuilds_a_saved_device_without_discovery(monkeypatch: pytest.M
         def auth(self) -> bool:
             return True
 
-    monkeypatch.setattr("broadlink.gendevice", lambda *_args, **_kwargs: Generated())
+    def build(_devtype: int, _host: tuple[str, int], mac: str) -> Generated:
+        seen.append(mac)
+        bytes.fromhex(mac)
+        return Generated()
+
+    monkeypatch.setattr("broadlink.gendevice", build)
     monkeypatch.setattr("broadlink.ping", lambda *_args, **_kwargs: None)
     driver = BroadlinkDriver()
 
     driver.prepare("192.168.1.20", "aa:bb:cc:dd:ee:ff", 0x51DA)
     driver.ping("aa:bb:cc:dd:ee:ff")
+
+    assert seen == ["aabbccddeeff"]
+
+
+def test_broadlink_ping_skips_device_while_learning(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    entered = threading.Event()
+    release = threading.Event()
+
+    class LearningDevice:
+        host = ("192.168.1.20", 80)
+        is_locked = False
+
+        def auth(self) -> bool:
+            calls.append("auth")
+            return True
+
+        def enter_learning(self) -> None:
+            calls.append("enter_learning")
+            entered.set()
+
+        def check_data(self) -> bytes:
+            release.wait(2)
+            return b"\x26\x00\x00\x00"
+
+    monkeypatch.setattr("broadlink.ping", lambda *_args, **_kwargs: calls.append("ping"))
+    driver = BroadlinkDriver()
+    driver._devices["aa:bb:cc:dd:ee:ff"] = LearningDevice()
+
+    result: list[bytes] = []
+    worker = threading.Thread(
+        target=lambda: result.append(driver.learn("aa:bb:cc:dd:ee:ff", timeout=2))
+    )
+    worker.start()
+    assert entered.wait(2)
+    driver.ping("aa:bb:cc:dd:ee:ff")
+    release.set()
+    worker.join(2)
+
+    assert result == [b"\x26\x00\x00\x00"]
+    assert calls == ["enter_learning"]
 
 
 def test_unsupported_and_duplicate_devices_are_rejected() -> None:

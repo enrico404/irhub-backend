@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel
@@ -16,6 +17,7 @@ class EventResponse(BaseModel):
     level: str
     category: str
     message: str
+    data: dict[str, Any]
 
 
 def _event(event: Event) -> EventResponse:
@@ -25,6 +27,7 @@ def _event(event: Event) -> EventResponse:
         level=event.level,
         category=event.category,
         message=event.message,
+        data=dict(event.data),
     )
 
 

@@ -9,6 +9,7 @@ from app.domain.records import (
     Routine,
     RoutineRun,
     RoutineStep,
+    RoutineTrigger,
     StepType,
 )
 from app.services.scheduler import Scheduler, StepDraft, TriggerDraft
@@ -37,13 +38,8 @@ class RoutineBody(BaseModel):
     steps: list[StepBody]
 
 
-class RoutineResponse(BaseModel):
-    id: str
-    name: str
+class RoutineUpdateBody(BaseModel):
     enabled: bool
-    timezone: str
-    missed_policy: str
-    recover_within_minutes: int | None
 
 
 class TriggerResponse(BaseModel):
@@ -66,6 +62,19 @@ class RunResponse(BaseModel):
     started_at: datetime
 
 
+class RoutineResponse(BaseModel):
+    id: str
+    name: str
+    enabled: bool
+    timezone: str
+    missed_policy: str
+    recover_within_minutes: int | None
+    triggers: list[TriggerResponse]
+    steps: list[StepResponse]
+    next_run_at: datetime | None
+    recent_runs: list[RunResponse]
+
+
 def _scheduler(request: Request) -> Scheduler:
     service: Scheduler = request.app.state.scheduler
     return service
@@ -73,34 +82,50 @@ def _scheduler(request: Request) -> Scheduler:
 
 @router.get("")
 def list_routines(request: Request) -> list[RoutineResponse]:
-    return [_routine(item) for item in _scheduler(request).list_routines()]
+    scheduler = _scheduler(request)
+    return [_routine(scheduler, item) for item in scheduler.list_routines()]
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
 def create_routine(body: RoutineBody, request: Request) -> RoutineResponse:
-    routine = _scheduler(request).add_routine(
+    scheduler = _scheduler(request)
+    routine = scheduler.add_routine(
         name=body.name,
         timezone=body.timezone,
         missed_policy=body.missed_policy,
         recover_within_minutes=body.recover_within_minutes,
         enabled=body.enabled,
-        triggers=[
-            TriggerDraft(weekdays=tuple(item.weekdays), hour=item.hour, minute=item.minute)
-            for item in body.triggers
-        ],
-        steps=[StepDraft(type=item.type, params=item.params) for item in body.steps],
+        triggers=_drafts(body.triggers),
+        steps=_steps(body.steps),
     )
-    return _routine(routine)
+    return _routine(scheduler, routine)
+
+
+@router.put("/{routine_id}")
+def replace_routine(routine_id: str, body: RoutineBody, request: Request) -> RoutineResponse:
+    """Rewrite name, times, and actions without losing the routine's history."""
+    scheduler = _scheduler(request)
+    routine = scheduler.update_routine(
+        routine_id,
+        name=body.name,
+        timezone=body.timezone,
+        missed_policy=body.missed_policy,
+        recover_within_minutes=body.recover_within_minutes,
+        triggers=_drafts(body.triggers),
+        steps=_steps(body.steps),
+    )
+    return _routine(scheduler, routine)
+
+
+@router.patch("/{routine_id}")
+def update_routine(routine_id: str, body: RoutineUpdateBody, request: Request) -> RoutineResponse:
+    scheduler = _scheduler(request)
+    return _routine(scheduler, scheduler.set_enabled(routine_id, body.enabled))
 
 
 @router.get("/{routine_id}/triggers")
 def list_triggers(routine_id: str, request: Request) -> list[TriggerResponse]:
-    return [
-        TriggerResponse(
-            id=item.id, weekdays=list(item.weekdays), hour=item.hour, minute=item.minute
-        )
-        for item in _scheduler(request).triggers(routine_id)
-    ]
+    return [_trigger(item) for item in _scheduler(request).triggers(routine_id)]
 
 
 @router.get("/{routine_id}/steps")
@@ -118,7 +143,19 @@ def delete_routine(routine_id: str, request: Request) -> None:
     _scheduler(request).delete_routine(routine_id)
 
 
-def _routine(routine: Routine) -> RoutineResponse:
+def _drafts(triggers: list[TriggerBody]) -> list[TriggerDraft]:
+    return [
+        TriggerDraft(weekdays=tuple(item.weekdays), hour=item.hour, minute=item.minute)
+        for item in triggers
+    ]
+
+
+def _steps(steps: list[StepBody]) -> list[StepDraft]:
+    return [StepDraft(type=item.type, params=item.params) for item in steps]
+
+
+def _routine(scheduler: Scheduler, routine: Routine) -> RoutineResponse:
+    detail = scheduler.detail(routine)
     return RoutineResponse(
         id=routine.id,
         name=routine.name,
@@ -126,6 +163,19 @@ def _routine(routine: Routine) -> RoutineResponse:
         timezone=routine.timezone,
         missed_policy=routine.missed_policy,
         recover_within_minutes=routine.recover_within_minutes,
+        triggers=[_trigger(item) for item in detail.triggers],
+        steps=[_step(item) for item in detail.steps],
+        next_run_at=detail.next_run_at,
+        recent_runs=[_run(item) for item in detail.recent_runs],
+    )
+
+
+def _trigger(trigger: RoutineTrigger) -> TriggerResponse:
+    return TriggerResponse(
+        id=trigger.id,
+        weekdays=list(trigger.weekdays),
+        hour=trigger.hour,
+        minute=trigger.minute,
     )
 
 

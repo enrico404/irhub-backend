@@ -12,6 +12,7 @@ from app.domain.drivers import DiscoveredDevice
 from app.domain.errors import DeviceLocked, DeviceUnreachable, LearnCancelled, LearnTimeout
 
 logger = logging.getLogger("irhub.driver")
+REARM_SECONDS = 25
 
 
 class BroadlinkDriver:
@@ -38,7 +39,9 @@ class BroadlinkDriver:
         formatted = _format_mac(mac)
         if formatted in self._devices:
             return
-        self._devices[formatted] = broadlink.gendevice(devtype, (ip, 80), formatted)
+        self._devices[formatted] = broadlink.gendevice(
+            devtype, (ip, 80), formatted.replace(":", "")
+        )
 
     def connect(self, mac: str) -> None:
         device = self._require(mac)
@@ -56,11 +59,9 @@ class BroadlinkDriver:
         with self._lock:
             self._learning.add(mac)
         try:
-            try:
-                device.enter_learning()
-            except (OSError, exceptions.BroadlinkException) as exc:
-                raise DeviceUnreachable() from exc
-            deadline = time.monotonic() + timeout
+            self._arm(device)
+            armed_at = time.monotonic()
+            deadline = armed_at + timeout
             while time.monotonic() < deadline:
                 with self._lock:
                     cancelled = mac in self._cancel
@@ -69,18 +70,36 @@ class BroadlinkDriver:
                 try:
                     payload = device.check_data()
                 except exceptions.StorageError:
-                    time.sleep(0.2)
-                    continue
-                except (OSError, exceptions.BroadlinkException) as exc:
-                    raise DeviceUnreachable() from exc
+                    payload = None
+                except (OSError, exceptions.BroadlinkException):
+                    payload = None
+                    if self._rearm(device, reauth=True):
+                        armed_at = time.monotonic()
                 if payload:
                     return bytes(payload)
+                if time.monotonic() - armed_at > REARM_SECONDS and self._rearm(device):
+                    armed_at = time.monotonic()
                 time.sleep(0.2)
             raise LearnTimeout()
         finally:
             with self._lock:
                 self._learning.discard(mac)
                 self._cancel.discard(mac)
+
+    def _arm(self, device: Any) -> None:
+        try:
+            device.enter_learning()
+        except (OSError, exceptions.BroadlinkException) as exc:
+            raise DeviceUnreachable() from exc
+
+    def _rearm(self, device: Any, *, reauth: bool = False) -> bool:
+        try:
+            if reauth:
+                device.auth()
+            device.enter_learning()
+        except (OSError, exceptions.BroadlinkException):
+            return False
+        return True
 
     def cancel_learn(self, mac: str) -> None:
         with self._lock:
@@ -96,9 +115,16 @@ class BroadlinkDriver:
 
     def provision_wifi(self, ssid: str, password: str, security: int) -> None:
         logger.info("Provisioning a BroadLink device onto Wi-Fi network %s", ssid)
-        broadlink.setup(ssid, password, security)
+        try:
+            broadlink.setup(ssid, password, security)
+        except Exception as exc:
+            logger.warning("Wi-Fi provisioning failed: %s", type(exc).__name__)
+            raise DeviceUnreachable() from None
 
     def ping(self, mac: str) -> None:
+        with self._lock:
+            if mac in self._learning:
+                return
         device = self._require(mac)
         if bool(device.is_locked):
             raise DeviceLocked()
@@ -137,5 +163,9 @@ def _format_mac(value: object) -> str:
     if isinstance(value, bytes):
         return value.hex(":")
     if isinstance(value, str):
+        digits = "".join(character for character in value if character in "0123456789abcdefABCDEF")
+        if len(digits) == 12:
+            lowered = digits.lower()
+            return ":".join(lowered[index : index + 2] for index in range(0, 12, 2))
         return value.lower()
     raise DeviceUnreachable()
