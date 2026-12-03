@@ -165,7 +165,7 @@ def test_routine_schedule_round_trip(database: Database) -> None:
     database.add_step(
         RoutineStep(
             id="step-1",
-            routine_id="rou-1",
+            trigger_id="trg-1",
             position=0,
             type="send_code",
             params={"code_id": "code-1"},
@@ -182,7 +182,7 @@ def test_routine_schedule_round_trip(database: Database) -> None:
     )
 
     trigger = database.list_triggers("rou-1")[0]
-    step = database.list_steps("rou-1")[0]
+    step = database.list_steps(trigger.id)[0]
     run = database.list_runs("rou-1")[0]
 
     assert trigger.weekdays == (1, 5)

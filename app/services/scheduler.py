@@ -39,16 +39,19 @@ LOOKAHEAD_DAYS = 8
 
 
 @dataclass(frozen=True, slots=True)
-class TriggerDraft:
-    weekdays: tuple[int, ...]
-    hour: int
-    minute: int
-
-
-@dataclass(frozen=True, slots=True)
 class StepDraft:
     type: StepType
     params: Mapping[str, object]
+
+
+@dataclass(frozen=True, slots=True)
+class TriggerDraft:
+    """A time and the actions it sends: the morning and the evening differ."""
+
+    weekdays: tuple[int, ...]
+    hour: int
+    minute: int
+    steps: Sequence[StepDraft] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +100,7 @@ class Scheduler:
         clock: Clock,
         send_named: Callable[[str, str], None] | None = None,
         send_temperature: Callable[[str, int], None] | None = None,
+        step_temperature: Callable[[str, int], object] | None = None,
         activate: Callable[[str], None] | None = None,
         events: EventHub | None = None,
     ) -> None:
@@ -108,6 +112,7 @@ class Scheduler:
         self._clock = clock
         self._send_named = send_named
         self._send_temperature = send_temperature
+        self._step_temperature = step_temperature
         self._activate = activate
         self._events = events
 
@@ -120,10 +125,9 @@ class Scheduler:
         recover_within_minutes: int | None,
         enabled: bool,
         triggers: Sequence[TriggerDraft],
-        steps: Sequence[StepDraft],
     ) -> Routine:
         now = self._clock.now()
-        self._validate(triggers, steps)
+        self._validate(triggers)
         routine = Routine(
             id=uuid4().hex,
             name=name,
@@ -135,7 +139,6 @@ class Scheduler:
         )
         self._database.add_routine(routine)
         self._append_triggers(routine.id, triggers)
-        self._append_steps(routine.id, steps)
         return routine
 
     def update_routine(
@@ -147,11 +150,10 @@ class Scheduler:
         missed_policy: MissedPolicy,
         recover_within_minutes: int | None,
         triggers: Sequence[TriggerDraft],
-        steps: Sequence[StepDraft],
     ) -> Routine:
         """Rewrite a routine in place, keeping its id, enabled flag, and history."""
         current = self._require(routine_id)
-        self._validate(triggers, steps)
+        self._validate(triggers)
         updated = Routine(
             id=current.id,
             name=name,
@@ -165,9 +167,7 @@ class Scheduler:
         # Slots cascade away with the triggers: carry them over by time, not by id.
         carried = self._slots_by_trigger_time(current.id)
         self._database.delete_triggers(current.id)
-        self._database.delete_steps(current.id)
         self._append_triggers(current.id, triggers)
-        self._append_steps(current.id, steps)
         self._restore_slots(current.id, carried)
         return updated
 
@@ -198,9 +198,10 @@ class Scheduler:
 
     def _append_triggers(self, routine_id: str, triggers: Sequence[TriggerDraft]) -> None:
         for trigger in triggers:
+            trigger_id = uuid4().hex
             self._database.add_trigger(
                 RoutineTrigger(
-                    id=uuid4().hex,
+                    id=trigger_id,
                     routine_id=routine_id,
                     type="time",
                     weekdays=tuple(trigger.weekdays),
@@ -208,13 +209,14 @@ class Scheduler:
                     minute=trigger.minute,
                 )
             )
+            self._append_steps(trigger_id, trigger.steps)
 
-    def _append_steps(self, routine_id: str, steps: Sequence[StepDraft]) -> None:
+    def _append_steps(self, trigger_id: str, steps: Sequence[StepDraft]) -> None:
         for position, step in enumerate(steps):
             self._database.add_step(
                 RoutineStep(
                     id=uuid4().hex,
-                    routine_id=routine_id,
+                    trigger_id=trigger_id,
                     position=position,
                     type=step.type,
                     params=dict(step.params),
@@ -225,21 +227,33 @@ class Scheduler:
         return self._database.list_routines()
 
     def detail(self, routine: Routine, *, now: datetime | None = None) -> RoutineDetail:
+        triggers = self._database.list_triggers(routine.id)
         return RoutineDetail(
             routine=routine,
-            triggers=self._database.list_triggers(routine.id),
-            steps=self._database.list_steps(routine.id),
+            triggers=triggers,
+            steps=self._steps_by_trigger(triggers),
             next_run_at=self.next_run(routine, now=now),
             recent_runs=self._database.list_runs(routine.id)[:3],
         )
+
+    def _steps_by_trigger(self, triggers: Sequence[RoutineTrigger]) -> list[RoutineStep]:
+        """Every action of the routine, grouped by the time it belongs to."""
+        found: list[RoutineStep] = []
+        for trigger in triggers:
+            found.extend(self._database.list_steps(trigger.id))
+        return found
 
     def triggers(self, routine_id: str) -> list[RoutineTrigger]:
         self._require(routine_id)
         return self._database.list_triggers(routine_id)
 
+    def routine(self, routine_id: str) -> Routine:
+        """The saved routine, or `RoutineNotFound`."""
+        return self._require(routine_id)
+
     def steps(self, routine_id: str) -> list[RoutineStep]:
         self._require(routine_id)
-        return self._database.list_steps(routine_id)
+        return self._steps_by_trigger(self._database.list_triggers(routine_id))
 
     def runs(self, routine_id: str) -> list[RoutineRun]:
         self._require(routine_id)
@@ -309,37 +323,46 @@ class Scheduler:
             return max(late, timedelta(minutes=routine.recover_within_minutes))
         return late
 
-    def _validate(self, triggers: Sequence[TriggerDraft], steps: Sequence[StepDraft]) -> None:
+    def _validate(self, triggers: Sequence[TriggerDraft]) -> None:
         """Refuse a routine that cannot work, so the screen says why instead of failing at 7."""
         if not triggers:
             raise ValidationError(
                 "errors.routine.triggers",
                 "A routine needs at least one time",
             )
-        if not steps:
-            raise ValidationError(
-                "errors.routine.steps",
-                "A routine needs at least one action",
-            )
         checked_remotes: set[str] = set()
         checked_buttons: set[tuple[str, str]] = set()
-        for step in steps:
-            if step.type == "send_code_name":
-                remote_id = str(step.params["remote_id"])
-                name = str(step.params["name"])
-                if (remote_id, name) in checked_buttons:
+        for trigger in triggers:
+            if not trigger.steps:
+                raise ValidationError(
+                    "errors.routine.time_steps",
+                    "Every time needs at least one action",
+                )
+            for step in trigger.steps:
+                if step.type == "send_code_name":
+                    remote_id = str(step.params["remote_id"])
+                    name = str(step.params["name"])
+                    if (remote_id, name) in checked_buttons:
+                        continue
+                    checked_buttons.add((remote_id, name))
+                    self._require_remote(remote_id)
+                    self._require_button(remote_id, name)
                     continue
-                checked_buttons.add((remote_id, name))
-                self._require_remote(remote_id)
-                self._require_button(remote_id, name)
-                continue
-            if step.type == "climate_temp":
-                remote_id = str(step.params["remote_id"])
-                if remote_id in checked_remotes:
+                if step.type == "climate_step":
+                    remote_id = str(step.params["remote_id"])
+                    if remote_id in checked_remotes:
+                        continue
+                    checked_remotes.add(remote_id)
+                    self._require_remote(remote_id)
+                    self._require_midea(remote_id)
                     continue
-                checked_remotes.add(remote_id)
-                self._require_remote(remote_id)
-                self._require_midea(remote_id)
+                if step.type == "climate_temp":
+                    remote_id = str(step.params["remote_id"])
+                    if remote_id in checked_remotes:
+                        continue
+                    checked_remotes.add(remote_id)
+                    self._require_remote(remote_id)
+                    self._require_midea(remote_id)
 
     def _require_remote(self, remote_id: str) -> Remote:
         remote = self._database.get_remote(remote_id)
@@ -450,7 +473,7 @@ class Scheduler:
         outcome: RunOutcome = "success"
         detail: str | None = None
         try:
-            for step in self._database.list_steps(routine.id):
+            for step in self._database.list_steps(trigger.id):
                 self._run_step(step, enabled_now)
         except Exception as exc:
             for profile_id in enabled_now:
@@ -473,6 +496,11 @@ class Scheduler:
             if self._send_named is None:
                 raise RuntimeError("Sending a code by name is not available")
             self._send_named(str(step.params["remote_id"]), str(step.params["name"]))
+            return
+        if step.type == "climate_step":
+            if self._step_temperature is None:
+                raise RuntimeError("A relative temperature step is not available")
+            self._step_temperature(str(step.params["remote_id"]), int(str(step.params["delta_c"])))
             return
         if step.type == "climate_temp":
             if self._send_temperature is None:

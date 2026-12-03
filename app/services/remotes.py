@@ -22,9 +22,13 @@ from app.ir.frames import IrFrameError, decode_pulses, frame_from_hex, frame_to_
 from app.runtime import EventHub
 from app.services.codecs import is_midea_active_frame
 from app.services.gate import DeviceGate
-from app.services.midea import with_midea_temp
+from app.services.midea import NIBBLE_TEMP as _NIBBLE_TEMP
+from app.services.midea import midea_bytes, midea_fan_level, with_midea_fan, with_midea_temp
 
 MAX_IMPORT_CODES = 200
+# The range comes from the protocol table: Midea has no code below 17 or above 30.
+MIN_TEMP_C = min(_NIBBLE_TEMP.values())
+MAX_TEMP_C = max(_NIBBLE_TEMP.values())
 logger = logging.getLogger("irhub.remotes")
 
 # A Midea fan or mode button is an "active" frame, but it does not switch the AC
@@ -175,11 +179,15 @@ class RemoteService:
         self._send_code(matches[-1], remote)
 
     def send_midea_temperature(self, remote_id: str, temperature_c: int) -> None:
-        """Send the remote's Midea command with another target temperature."""
+        """Send the remote's Midea command with another target temperature.
+
+        The fan speed comes from the remote's saved choice, never from whichever learned
+        button happened to be newest: temperature and fan travel in the same frame.
+        """
         remote = self._require_remote(remote_id)
         source = self._midea_source(remote.id)
         try:
-            frame = with_midea_temp(source, temperature_c)
+            frame = with_midea_fan(with_midea_temp(source, temperature_c), remote.fan_level)
         except IrFrameError as err:
             raise ValidationError("errors.code.frame", "IR frame is invalid") from err
         device = self._require_device(remote.device_id)
@@ -205,8 +213,26 @@ class RemoteService:
                 "temperature_c": temperature_c,
             }
         )
+        # Record where the air conditioner is now, so the Clima screen reads it back and
+        # the next relative step starts from the truth instead of the learned button.
+        self.update_remote(remote.id, target_c=temperature_c)
         # Setting a temperature is not a power on: Follow Me keeps sending only
         # its silent frame instead of restarting with the activation beep.
+
+    def step_midea_temperature(self, remote_id: str, delta_c: int) -> int:
+        """Move the target by one degree from where it is now, and say where it landed.
+
+        The learned "up"/"down" buttons are absolute frames: the one captured at 23 has
+        23 baked into its bits, so sending it makes 21 become 23. A routine that says
+        "one degree up" has to start from the current target instead.
+        """
+        remote = self._require_remote(remote_id)
+        if delta_c == 0:
+            raise ValidationError("errors.code.step", "A temperature step cannot be zero")
+        target = min(MAX_TEMP_C, max(MIN_TEMP_C, remote.target_c + delta_c))
+        # Sending already saves the target, so the Clima screen and the next step agree.
+        self.send_midea_temperature(remote.id, target)
+        return target
 
     def _midea_source(self, remote_id: str) -> bytes:
         for code in reversed(self._database.list_codes(remote_id)):
@@ -221,8 +247,13 @@ class RemoteService:
     def _send_code(self, code: Code, remote: Remote) -> None:
         device = self._require_device(remote.device_id)
         packet = frame_from_hex(code.frame_hex)
+        # A learned fan button was captured at whatever temperature the AC had then, so
+        # sending it raw would also move the degrees. Keep the temperature where it is
+        # and take only the fan speed from the button.
+        fan_only = self._is_fan_button(code)
+        desired = self._fan_button_frame(remote, packet) if fan_only else packet
         try:
-            self._send(device, packet)
+            self._send(device, desired)
         except Exception:
             self._emit(
                 {
@@ -244,8 +275,44 @@ class RemoteService:
                 "name": code.name,
             }
         )
+        # A learned frame that sets a temperature says where the air conditioner is now:
+        # keep the saved target in step, so the Clima screen never shows a stale number.
+        # A fan button carries the current target already, so it changes nothing.
+        if not fan_only:
+            values = midea_bytes(packet)
+            if values is not None and is_midea_active_frame(packet):
+                temperature = _NIBBLE_TEMP.get(values[4] >> 4)
+                if temperature is not None:
+                    self.update_remote(remote.id, target_c=temperature)
+        # A fan button says which speed the AC now runs at, so the Clima screen and the
+        # next temperature send both follow the button the user pressed.
+        if fan_only:
+            level = midea_fan_level(packet)
+            if level is not None:
+                self.update_remote(remote.id, fan_level=level)
         if self._on_power is not None and _turns_the_ac_on(code, packet):
             self._notify_power(device.id)
+
+    def _fan_button_frame(self, remote: Remote, packet: bytes) -> bytes:
+        """A fan button's frame with the remote's current temperature written in.
+
+        The learned button has the temperature of the moment it was captured: without
+        this, choosing fan 2 while the AC is at 25 would also send 21 degrees.
+        """
+        values = midea_bytes(packet)
+        if values is None or not is_midea_active_frame(packet):
+            return packet
+        # A fan frame with no readable temperature is left exactly as learned.
+        if _NIBBLE_TEMP.get(values[4] >> 4) is None:
+            return packet
+        try:
+            return with_midea_temp(packet, remote.target_c)
+        except IrFrameError:
+            return packet
+
+    @staticmethod
+    def _is_fan_button(code: Code) -> bool:
+        return code.name.strip().lower().startswith("fan-")
 
     def send_raw(self, device_id: str, frame_hex: str) -> None:
         device = self._require_device(device_id)

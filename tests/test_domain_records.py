@@ -188,7 +188,7 @@ def test_routine_steps_accept_known_parameter_shapes(
 ) -> None:
     step = RoutineStep(
         id="step-1",
-        routine_id="rou-1",
+        trigger_id="trg-1",
         position=0,
         type=step_type,  # type: ignore[arg-type]
         params=params,
@@ -202,7 +202,7 @@ def test_a_climate_step_only_accepts_a_degree_it_can_send(temperature: object) -
     with pytest.raises(ValidationError):
         RoutineStep(
             id="step-1",
-            routine_id="rou-1",
+            trigger_id="trg-1",
             position=0,
             type="climate_temp",
             params={"remote_id": "rem-1", "temperature_c": temperature},
@@ -213,7 +213,7 @@ def test_a_named_code_step_needs_a_remote_and_a_name() -> None:
     with pytest.raises(ValidationError):
         RoutineStep(
             id="step-1",
-            routine_id="rou-1",
+            trigger_id="trg-1",
             position=0,
             type="send_code_name",
             params={"remote_id": "rem-1"},
@@ -221,7 +221,7 @@ def test_a_named_code_step_needs_a_remote_and_a_name() -> None:
     with pytest.raises(ValidationError):
         RoutineStep(
             id="step-1",
-            routine_id="rou-1",
+            trigger_id="trg-1",
             position=0,
             type="send_code_name",
             params={"remote_id": "rem-1", "name": "  "},
@@ -232,7 +232,7 @@ def test_routine_step_rejects_unknown_parameters() -> None:
     with pytest.raises(ValidationError):
         RoutineStep(
             id="step-1",
-            routine_id="rou-1",
+            trigger_id="trg-1",
             position=0,
             type="wait",
             params={"seconds": True},

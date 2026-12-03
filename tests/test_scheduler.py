@@ -97,10 +97,16 @@ def test_weekday_example_heats_at_noon_and_turns_off_at_night() -> None:
         missed_policy="skip",
         recover_within_minutes=None,
         enabled=True,
-        triggers=[TriggerDraft(weekdays=(0, 1, 2, 3, 4), hour=12, minute=0)],
-        steps=[
-            StepDraft(type="send_code", params={"code_id": "heat"}),
-            StepDraft(type="follow_me_enable", params={"profile_id": "feel"}),
+        triggers=[
+            TriggerDraft(
+                weekdays=(0, 1, 2, 3, 4),
+                hour=12,
+                minute=0,
+                steps=[
+                    StepDraft(type="send_code", params={"code_id": "heat"}),
+                    StepDraft(type="follow_me_enable", params={"profile_id": "feel"}),
+                ],
+            )
         ],
     )
     scheduler.add_routine(
@@ -109,10 +115,16 @@ def test_weekday_example_heats_at_noon_and_turns_off_at_night() -> None:
         missed_policy="skip",
         recover_within_minutes=None,
         enabled=True,
-        triggers=[TriggerDraft(weekdays=(0, 1, 2, 3, 4), hour=21, minute=30)],
-        steps=[
-            StepDraft(type="follow_me_disable", params={"profile_id": "feel"}),
-            StepDraft(type="send_code", params={"code_id": "off"}),
+        triggers=[
+            TriggerDraft(
+                weekdays=(0, 1, 2, 3, 4),
+                hour=21,
+                minute=30,
+                steps=[
+                    StepDraft(type="follow_me_disable", params={"profile_id": "feel"}),
+                    StepDraft(type="send_code", params={"code_id": "off"}),
+                ],
+            )
         ],
     )
 
@@ -138,8 +150,14 @@ def test_a_late_tick_still_runs_a_routine_inside_the_window() -> None:
         missed_policy="skip",
         recover_within_minutes=None,
         enabled=True,
-        triggers=[TriggerDraft(weekdays=(2,), hour=12, minute=0)],
-        steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+        triggers=[
+            TriggerDraft(
+                weekdays=(2,),
+                hour=12,
+                minute=0,
+                steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+            )
+        ],
     )
 
     assert [item.outcome for item in scheduler.tick(_rome(2026, 12, 2, 12, 4, 30))] == ["success"]
@@ -155,8 +173,14 @@ def test_a_routine_missed_beyond_the_window_is_skipped_once() -> None:
         missed_policy="skip",
         recover_within_minutes=None,
         enabled=True,
-        triggers=[TriggerDraft(weekdays=(2,), hour=12, minute=0)],
-        steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+        triggers=[
+            TriggerDraft(
+                weekdays=(2,),
+                hour=12,
+                minute=0,
+                steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+            )
+        ],
     )
 
     assert [item.outcome for item in scheduler.tick(_rome(2026, 12, 2, 12, 6))] == ["skipped"]
@@ -173,8 +197,14 @@ def test_a_quiet_day_does_not_fill_the_history_with_stale_misses() -> None:
         missed_policy="skip",
         recover_within_minutes=None,
         enabled=True,
-        triggers=[TriggerDraft(weekdays=(1,), hour=7, minute=0)],
-        steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+        triggers=[
+            TriggerDraft(
+                weekdays=(1,),
+                hour=7,
+                minute=0,
+                steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+            )
+        ],
     )
 
     # Checked on Thursday: Tuesday morning is much older than the horizon.
@@ -191,8 +221,14 @@ def test_recovery_reaches_back_across_midnight() -> None:
         missed_policy="recover",
         recover_within_minutes=20,
         enabled=True,
-        triggers=[TriggerDraft(weekdays=(2,), hour=23, minute=50)],
-        steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+        triggers=[
+            TriggerDraft(
+                weekdays=(2,),
+                hour=23,
+                minute=50,
+                steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+            )
+        ],
     )
 
     # Wednesday 00:05 is fifteen minutes after Tuesday 23:50.
@@ -210,8 +246,14 @@ def test_two_routines_with_the_same_name_keep_separate_slots() -> None:
             missed_policy="skip",
             recover_within_minutes=None,
             enabled=True,
-            triggers=[TriggerDraft(weekdays=(2,), hour=12, minute=0)],
-            steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+            triggers=[
+                TriggerDraft(
+                    weekdays=(2,),
+                    hour=12,
+                    minute=0,
+                    steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+                )
+            ],
         )
 
     assert [item.outcome for item in scheduler.tick(_rome(2026, 12, 2, 12, 0))] == [
@@ -231,10 +273,19 @@ def test_the_next_run_is_the_closest_trigger_still_ahead() -> None:
         recover_within_minutes=None,
         enabled=True,
         triggers=[
-            TriggerDraft(weekdays=(0, 1, 2, 3, 4), hour=7, minute=0),
-            TriggerDraft(weekdays=(0, 1, 2, 3, 4), hour=19, minute=0),
+            TriggerDraft(
+                weekdays=(0, 1, 2, 3, 4),
+                hour=7,
+                minute=0,
+                steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+            ),
+            TriggerDraft(
+                weekdays=(0, 1, 2, 3, 4),
+                hour=19,
+                minute=0,
+                steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+            ),
         ],
-        steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
     )
 
     # Wednesday 08:00: the morning slot has passed, the evening one is next.
@@ -256,8 +307,14 @@ def test_a_disabled_routine_has_no_next_run() -> None:
         missed_policy="skip",
         recover_within_minutes=None,
         enabled=False,
-        triggers=[TriggerDraft(weekdays=(0,), hour=7, minute=0)],
-        steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+        triggers=[
+            TriggerDraft(
+                weekdays=(0,),
+                hour=7,
+                minute=0,
+                steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+            )
+        ],
     )
 
     assert scheduler.next_run(routine, now=_rome(2026, 12, 2, 8, 0)) is None
@@ -272,8 +329,14 @@ def test_a_routine_can_be_rewritten_without_losing_its_history() -> None:
         missed_policy="skip",
         recover_within_minutes=None,
         enabled=True,
-        triggers=[TriggerDraft(weekdays=(2,), hour=12, minute=0)],
-        steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+        triggers=[
+            TriggerDraft(
+                weekdays=(2,),
+                hour=12,
+                minute=0,
+                steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+            )
+        ],
     )
     scheduler.tick(_rome(2026, 12, 2, 12, 0))
 
@@ -283,8 +346,14 @@ def test_a_routine_can_be_rewritten_without_losing_its_history() -> None:
         timezone="Europe/Rome",
         missed_policy="skip",
         recover_within_minutes=None,
-        triggers=[TriggerDraft(weekdays=(2,), hour=15, minute=30)],
-        steps=[StepDraft(type="send_code", params={"code_id": "off"})],
+        triggers=[
+            TriggerDraft(
+                weekdays=(2,),
+                hour=15,
+                minute=30,
+                steps=[StepDraft(type="send_code", params={"code_id": "off"})],
+            )
+        ],
     )
 
     assert updated.id == routine.id
@@ -306,8 +375,14 @@ def test_editing_a_routine_does_not_repeat_the_run_of_the_same_time() -> None:
         missed_policy="skip",
         recover_within_minutes=None,
         enabled=True,
-        triggers=[TriggerDraft(weekdays=(2,), hour=12, minute=18)],
-        steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+        triggers=[
+            TriggerDraft(
+                weekdays=(2,),
+                hour=12,
+                minute=18,
+                steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+            )
+        ],
     )
     scheduler.tick(_rome(2026, 12, 2, 12, 18))
     assert log.sent == ["heat"]
@@ -319,8 +394,14 @@ def test_editing_a_routine_does_not_repeat_the_run_of_the_same_time() -> None:
         timezone="Europe/Rome",
         missed_policy="skip",
         recover_within_minutes=None,
-        triggers=[TriggerDraft(weekdays=(2,), hour=12, minute=18)],
-        steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+        triggers=[
+            TriggerDraft(
+                weekdays=(2,),
+                hour=12,
+                minute=18,
+                steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+            )
+        ],
     )
     scheduler.tick(_rome(2026, 12, 2, 12, 22))
 
@@ -337,8 +418,14 @@ def test_a_changed_time_is_a_new_occurrence_worth_running() -> None:
         missed_policy="skip",
         recover_within_minutes=None,
         enabled=True,
-        triggers=[TriggerDraft(weekdays=(2,), hour=12, minute=18)],
-        steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+        triggers=[
+            TriggerDraft(
+                weekdays=(2,),
+                hour=12,
+                minute=18,
+                steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+            )
+        ],
     )
     scheduler.tick(_rome(2026, 12, 2, 12, 18))
     assert log.sent == ["heat"]
@@ -349,8 +436,14 @@ def test_a_changed_time_is_a_new_occurrence_worth_running() -> None:
         timezone="Europe/Rome",
         missed_policy="skip",
         recover_within_minutes=None,
-        triggers=[TriggerDraft(weekdays=(2,), hour=12, minute=20)],
-        steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+        triggers=[
+            TriggerDraft(
+                weekdays=(2,),
+                hour=12,
+                minute=20,
+                steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+            )
+        ],
     )
     scheduler.tick(_rome(2026, 12, 2, 12, 21))
 
@@ -367,8 +460,14 @@ def test_the_next_run_never_points_at_an_occurrence_already_done() -> None:
         missed_policy="skip",
         recover_within_minutes=None,
         enabled=True,
-        triggers=[TriggerDraft(weekdays=(2, 3, 4), hour=12, minute=18)],
-        steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+        triggers=[
+            TriggerDraft(
+                weekdays=(2, 3, 4),
+                hour=12,
+                minute=18,
+                steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+            )
+        ],
     )
 
     before = scheduler.next_run(routine, now=_rome(2026, 12, 2, 12, 10))
@@ -391,8 +490,14 @@ def test_the_history_keeps_the_three_newest_runs() -> None:
         missed_policy="skip",
         recover_within_minutes=None,
         enabled=True,
-        triggers=[TriggerDraft(weekdays=(0, 1, 2), hour=12, minute=0)],
-        steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+        triggers=[
+            TriggerDraft(
+                weekdays=(0, 1, 2),
+                hour=12,
+                minute=0,
+                steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+            )
+        ],
     )
     for day in (30, 1, 2):
         scheduler.tick(datetime(2026, 11 if day == 30 else 12, day, 11, 0, tzinfo=UTC))
@@ -412,8 +517,14 @@ def test_dst_skips_the_missing_hour_and_fires_the_repeated_hour_once() -> None:
         missed_policy="skip",
         recover_within_minutes=None,
         enabled=True,
-        triggers=[TriggerDraft(weekdays=(6,), hour=2, minute=30)],
-        steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+        triggers=[
+            TriggerDraft(
+                weekdays=(6,),
+                hour=2,
+                minute=30,
+                steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+            )
+        ],
     )
 
     assert scheduler.tick(_rome(2026, 3, 29, 1, 30)) == []
@@ -429,8 +540,14 @@ def test_dst_skips_the_missing_hour_and_fires_the_repeated_hour_once() -> None:
         missed_policy="skip",
         recover_within_minutes=None,
         enabled=True,
-        triggers=[TriggerDraft(weekdays=(6,), hour=2, minute=30)],
-        steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+        triggers=[
+            TriggerDraft(
+                weekdays=(6,),
+                hour=2,
+                minute=30,
+                steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+            )
+        ],
     )
     assert [item.outcome for item in scheduler.tick(_rome(2026, 10, 25, 2, 30, fold=0))] == [
         "success"
@@ -446,8 +563,14 @@ def test_dst_skips_the_missing_hour_and_fires_the_repeated_hour_once() -> None:
         missed_policy="skip",
         recover_within_minutes=None,
         enabled=True,
-        triggers=[TriggerDraft(weekdays=(6,), hour=2, minute=30)],
-        steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+        triggers=[
+            TriggerDraft(
+                weekdays=(6,),
+                hour=2,
+                minute=30,
+                steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+            )
+        ],
     )
     assert [item.outcome for item in scheduler.tick(_rome(2026, 10, 25, 2, 30, fold=1))] == [
         "skipped"
@@ -464,10 +587,16 @@ def test_missed_run_is_skipped_or_recovered_within_the_window() -> None:
         missed_policy="recover",
         recover_within_minutes=15,
         enabled=True,
-        triggers=[TriggerDraft(weekdays=(2,), hour=12, minute=0)],
-        steps=[
-            StepDraft(type="wait", params={"seconds": 2}),
-            StepDraft(type="send_code", params={"code_id": "heat"}),
+        triggers=[
+            TriggerDraft(
+                weekdays=(2,),
+                hour=12,
+                minute=0,
+                steps=[
+                    StepDraft(type="wait", params={"seconds": 2}),
+                    StepDraft(type="send_code", params={"code_id": "heat"}),
+                ],
+            )
         ],
     )
     assert [item.outcome for item in scheduler.tick(_rome(2026, 12, 2, 12, 0, 45))] == ["success"]
@@ -482,8 +611,14 @@ def test_missed_run_is_skipped_or_recovered_within_the_window() -> None:
         missed_policy="recover",
         recover_within_minutes=15,
         enabled=True,
-        triggers=[TriggerDraft(weekdays=(2,), hour=12, minute=0)],
-        steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+        triggers=[
+            TriggerDraft(
+                weekdays=(2,),
+                hour=12,
+                minute=0,
+                steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+            )
+        ],
     )
     assert [item.outcome for item in scheduler.tick(_rome(2026, 12, 2, 12, 10))] == ["success"]
     assert log.sent == ["heat"]
@@ -496,8 +631,14 @@ def test_missed_run_is_skipped_or_recovered_within_the_window() -> None:
         missed_policy="recover",
         recover_within_minutes=15,
         enabled=True,
-        triggers=[TriggerDraft(weekdays=(2,), hour=12, minute=0)],
-        steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+        triggers=[
+            TriggerDraft(
+                weekdays=(2,),
+                hour=12,
+                minute=0,
+                steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+            )
+        ],
     )
     assert [item.outcome for item in scheduler.tick(_rome(2026, 12, 2, 12, 20))] == ["skipped"]
     assert log.sent == []
@@ -510,8 +651,14 @@ def test_missed_run_is_skipped_or_recovered_within_the_window() -> None:
         missed_policy="skip",
         recover_within_minutes=None,
         enabled=True,
-        triggers=[TriggerDraft(weekdays=(2,), hour=12, minute=0)],
-        steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+        triggers=[
+            TriggerDraft(
+                weekdays=(2,),
+                hour=12,
+                minute=0,
+                steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+            )
+        ],
     )
     disabled = scheduler.add_routine(
         name="Spenta",
@@ -519,8 +666,14 @@ def test_missed_run_is_skipped_or_recovered_within_the_window() -> None:
         missed_policy="skip",
         recover_within_minutes=None,
         enabled=False,
-        triggers=[TriggerDraft(weekdays=(2,), hour=12, minute=0)],
-        steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+        triggers=[
+            TriggerDraft(
+                weekdays=(2,),
+                hour=12,
+                minute=0,
+                steps=[StepDraft(type="send_code", params={"code_id": "heat"})],
+            )
+        ],
     )
     assert [item.outcome for item in scheduler.tick(_rome(2026, 12, 2, 12, 10))] == ["skipped"]
     assert log.sent == []
@@ -537,10 +690,16 @@ def test_a_failed_routine_reverts_follow_me_and_does_not_block_the_next() -> Non
         missed_policy="skip",
         recover_within_minutes=None,
         enabled=True,
-        triggers=[TriggerDraft(weekdays=(2,), hour=12, minute=0)],
-        steps=[
-            StepDraft(type="follow_me_enable", params={"profile_id": "feel"}),
-            StepDraft(type="send_code", params={"code_id": "boom"}),
+        triggers=[
+            TriggerDraft(
+                weekdays=(2,),
+                hour=12,
+                minute=0,
+                steps=[
+                    StepDraft(type="follow_me_enable", params={"profile_id": "feel"}),
+                    StepDraft(type="send_code", params={"code_id": "boom"}),
+                ],
+            )
         ],
     )
     scheduler.add_routine(
@@ -549,8 +708,14 @@ def test_a_failed_routine_reverts_follow_me_and_does_not_block_the_next() -> Non
         missed_policy="skip",
         recover_within_minutes=None,
         enabled=True,
-        triggers=[TriggerDraft(weekdays=(2,), hour=12, minute=0)],
-        steps=[StepDraft(type="send_code", params={"code_id": "ok"})],
+        triggers=[
+            TriggerDraft(
+                weekdays=(2,),
+                hour=12,
+                minute=0,
+                steps=[StepDraft(type="send_code", params={"code_id": "ok"})],
+            )
+        ],
     )
 
     runs = scheduler.tick(datetime(2026, 12, 2, 11, 0))
@@ -576,11 +741,17 @@ def test_a_profile_disabled_by_the_routine_is_not_enabled_again_on_failure() -> 
         missed_policy="skip",
         recover_within_minutes=None,
         enabled=True,
-        triggers=[TriggerDraft(weekdays=(2,), hour=12, minute=0)],
-        steps=[
-            StepDraft(type="follow_me_enable", params={"profile_id": "feel"}),
-            StepDraft(type="follow_me_disable", params={"profile_id": "feel"}),
-            StepDraft(type="send_code", params={"code_id": "boom"}),
+        triggers=[
+            TriggerDraft(
+                weekdays=(2,),
+                hour=12,
+                minute=0,
+                steps=[
+                    StepDraft(type="follow_me_enable", params={"profile_id": "feel"}),
+                    StepDraft(type="follow_me_disable", params={"profile_id": "feel"}),
+                    StepDraft(type="send_code", params={"code_id": "boom"}),
+                ],
+            )
         ],
     )
 
@@ -663,13 +834,34 @@ def test_two_times_in_one_routine_send_the_same_actions_twice() -> None:
         recover_within_minutes=None,
         enabled=True,
         triggers=[
-            TriggerDraft(weekdays=(0, 1, 2, 3, 4), hour=7, minute=0),
-            TriggerDraft(weekdays=(0, 1, 2, 3, 4), hour=19, minute=0),
-        ],
-        steps=[
-            StepDraft(type="climate_temp", params={"remote_id": remote_id, "temperature_c": 22}),
-            StepDraft(type="follow_me_enable", params={"profile_id": profile_id}),
-            StepDraft(type="send_code_name", params={"remote_id": remote_id, "name": "power"}),
+            TriggerDraft(
+                weekdays=(0, 1, 2, 3, 4),
+                hour=7,
+                minute=0,
+                steps=[
+                    StepDraft(
+                        type="climate_temp", params={"remote_id": remote_id, "temperature_c": 22}
+                    ),
+                    StepDraft(type="follow_me_enable", params={"profile_id": profile_id}),
+                    StepDraft(
+                        type="send_code_name", params={"remote_id": remote_id, "name": "power"}
+                    ),
+                ],
+            ),
+            TriggerDraft(
+                weekdays=(0, 1, 2, 3, 4),
+                hour=19,
+                minute=0,
+                steps=[
+                    StepDraft(
+                        type="climate_temp", params={"remote_id": remote_id, "temperature_c": 22}
+                    ),
+                    StepDraft(type="follow_me_enable", params={"profile_id": profile_id}),
+                    StepDraft(
+                        type="send_code_name", params={"remote_id": remote_id, "name": "power"}
+                    ),
+                ],
+            ),
         ],
     )
 
@@ -682,6 +874,154 @@ def test_two_times_in_one_routine_send_the_same_actions_twice() -> None:
     assert log.activated == [profile_id, profile_id]
     assert log.named == [(remote_id, "power"), (remote_id, "power")]
     assert device_id
+    database.close()
+
+
+def test_a_relative_degree_step_goes_through_the_scheduler() -> None:
+    """A routine saying "one degree up" must reach the service that reads the target."""
+    database = Database(":memory:")
+    log = Log()
+    stepped: list[tuple[str, int]] = []
+    scheduler = Scheduler(
+        database=database,
+        send=log.send,
+        enable=log.enable,
+        disable=log.disable,
+        wait=log.wait,
+        clock=FrozenClock(NOW),
+        send_named=log.send_named,
+        send_temperature=log.send_temperature,
+        step_temperature=lambda remote_id, delta: stepped.append((remote_id, delta)),
+        activate=log.activate,
+    )
+    _device_id, remote_id, _profile_id = _climate_world(database)
+    # Triggers are stored in the routine's local time, and NOW is UTC: 08:00Z is 09:00 Rome.
+    local = NOW.astimezone(ROME)
+    scheduler.add_routine(
+        name="Un grado",
+        timezone="Europe/Rome",
+        missed_policy="skip",
+        recover_within_minutes=None,
+        enabled=True,
+        triggers=[
+            TriggerDraft(
+                weekdays=(local.weekday(),),
+                hour=local.hour,
+                minute=local.minute,
+                steps=[
+                    StepDraft(
+                        type="climate_step",
+                        params={"remote_id": remote_id, "delta_c": 1},
+                    )
+                ],
+            )
+        ],
+    )
+
+    scheduler.tick(NOW)
+
+    assert stepped == [(remote_id, 1)]
+    database.close()
+
+
+def test_a_relative_degree_step_refuses_a_remote_without_a_midea_command() -> None:
+    database = Database(":memory:")
+    log = Log()
+    scheduler = Scheduler(
+        database=database,
+        send=log.send,
+        enable=log.enable,
+        disable=log.disable,
+        wait=log.wait,
+        clock=FrozenClock(NOW),
+        send_named=log.send_named,
+        send_temperature=log.send_temperature,
+        activate=log.activate,
+    )
+    _device_id, remote_id, _profile_id = _climate_world(database, midea=False)
+
+    with pytest.raises(ValidationError):
+        scheduler.add_routine(
+            name="Un grado",
+            timezone="Europe/Rome",
+            missed_policy="skip",
+            recover_within_minutes=None,
+            enabled=True,
+            triggers=[
+                TriggerDraft(
+                    weekdays=(0,),
+                    hour=7,
+                    minute=0,
+                    steps=[
+                        StepDraft(
+                            type="climate_step",
+                            params={"remote_id": remote_id, "delta_c": -1},
+                        )
+                    ],
+                )
+            ],
+        )
+    database.close()
+
+
+def test_a_start_and_an_end_time_send_their_own_commands() -> None:
+    """The whole point of the change: 07:00 heats, 19:00 turns the air off."""
+    database = Database(":memory:")
+    log = Log()
+    scheduler = Scheduler(
+        database=database,
+        send=log.send,
+        enable=log.enable,
+        disable=log.disable,
+        wait=log.wait,
+        clock=FrozenClock(NOW),
+        send_named=log.send_named,
+        send_temperature=log.send_temperature,
+        activate=log.activate,
+    )
+    _device_id, remote_id, profile_id = _climate_world(database)
+
+    scheduler.add_routine(
+        name="Giornata",
+        timezone="Europe/Rome",
+        missed_policy="skip",
+        recover_within_minutes=None,
+        enabled=True,
+        triggers=[
+            TriggerDraft(
+                weekdays=(0, 1, 2, 3, 4),
+                hour=7,
+                minute=0,
+                steps=[
+                    StepDraft(
+                        type="climate_temp", params={"remote_id": remote_id, "temperature_c": 24}
+                    ),
+                    StepDraft(type="follow_me_enable", params={"profile_id": profile_id}),
+                ],
+            ),
+            TriggerDraft(
+                weekdays=(0, 1, 2, 3, 4),
+                hour=19,
+                minute=0,
+                steps=[
+                    StepDraft(type="follow_me_disable", params={"profile_id": profile_id}),
+                    StepDraft(
+                        type="send_code_name", params={"remote_id": remote_id, "name": "power"}
+                    ),
+                ],
+            ),
+        ],
+    )
+
+    scheduler.tick(_rome(2026, 12, 2, 7, 0))
+    assert log.temperatures == [(remote_id, 24)]
+    assert log.enabled == [profile_id]
+    assert log.activated == [profile_id]
+
+    scheduler.tick(_rome(2026, 12, 2, 19, 0))
+    assert log.temperatures == [(remote_id, 24)]
+    assert log.disabled == [profile_id]
+    assert log.named == [(remote_id, "power")]
     database.close()
 
 
@@ -708,9 +1048,18 @@ def test_a_routine_refuses_a_button_or_a_frame_it_cannot_use() -> None:
             missed_policy="skip",
             recover_within_minutes=None,
             enabled=True,
-            triggers=[TriggerDraft(weekdays=(0,), hour=7, minute=0)],
-            steps=[
-                StepDraft(type="send_code_name", params={"remote_id": remote_id, "name": "missing"})
+            triggers=[
+                TriggerDraft(
+                    weekdays=(0,),
+                    hour=7,
+                    minute=0,
+                    steps=[
+                        StepDraft(
+                            type="send_code_name",
+                            params={"remote_id": remote_id, "name": "missing"},
+                        )
+                    ],
+                )
             ],
         )
     with pytest.raises(ValidationError):
@@ -720,9 +1069,18 @@ def test_a_routine_refuses_a_button_or_a_frame_it_cannot_use() -> None:
             missed_policy="skip",
             recover_within_minutes=None,
             enabled=True,
-            triggers=[TriggerDraft(weekdays=(0,), hour=7, minute=0)],
-            steps=[
-                StepDraft(type="climate_temp", params={"remote_id": remote_id, "temperature_c": 22})
+            triggers=[
+                TriggerDraft(
+                    weekdays=(0,),
+                    hour=7,
+                    minute=0,
+                    steps=[
+                        StepDraft(
+                            type="climate_temp",
+                            params={"remote_id": remote_id, "temperature_c": 22},
+                        )
+                    ],
+                )
             ],
         )
     assert scheduler.list_routines() == []
@@ -737,8 +1095,14 @@ def test_the_enabled_switch_is_saved() -> None:
         missed_policy="skip",
         recover_within_minutes=None,
         enabled=True,
-        triggers=[TriggerDraft(weekdays=(0,), hour=7, minute=0)],
-        steps=[StepDraft(type="wait", params={"seconds": 1})],
+        triggers=[
+            TriggerDraft(
+                weekdays=(0,),
+                hour=7,
+                minute=0,
+                steps=[StepDraft(type="wait", params={"seconds": 1})],
+            )
+        ],
     )
 
     updated = scheduler.set_enabled(routine.id, False)
@@ -846,8 +1210,14 @@ async def test_routines_can_be_saved_over_http(api_client: httpx.AsyncClient) ->
             "name": "Mezzogiorno",
             "timezone": "Europe/Rome",
             "missed_policy": "skip",
-            "triggers": [{"weekdays": [0, 1, 2, 3, 4], "hour": 12, "minute": 0}],
-            "steps": [{"type": "send_code", "params": {"code_id": "heat"}}],
+            "triggers": [
+                {
+                    "weekdays": [0, 1, 2, 3, 4],
+                    "hour": 12,
+                    "minute": 0,
+                    "steps": [{"type": "send_code", "params": {"code_id": "heat"}}],
+                }
+            ],
         },
     )
     assert created.status_code == 201
@@ -861,6 +1231,7 @@ async def test_routines_can_be_saved_over_http(api_client: httpx.AsyncClient) ->
     assert listed.json()[0]["next_run_at"] is not None
     triggers = await api_client.get(f"/api/routines/{routine_id}/triggers")
     assert triggers.json()[0]["weekdays"] == [0, 1, 2, 3, 4]
+    assert triggers.json()[0]["steps"][0]["params"] == {"code_id": "heat"}
     steps = await api_client.get(f"/api/routines/{routine_id}/steps")
     assert steps.json()[0]["params"] == {"code_id": "heat"}
     assert (await api_client.delete(f"/api/routines/{routine_id}")).status_code == 204
@@ -874,8 +1245,14 @@ async def test_a_routine_can_be_rewritten_over_http(api_client: httpx.AsyncClien
             "name": "Mattina",
             "timezone": "Europe/Rome",
             "missed_policy": "skip",
-            "triggers": [{"weekdays": [0], "hour": 7, "minute": 0}],
-            "steps": [{"type": "wait", "params": {"seconds": 1}}],
+            "triggers": [
+                {
+                    "weekdays": [0],
+                    "hour": 7,
+                    "minute": 0,
+                    "steps": [{"type": "wait", "params": {"seconds": 1}}],
+                }
+            ],
         },
     )
     routine_id = created.json()["id"]
@@ -890,12 +1267,21 @@ async def test_a_routine_can_be_rewritten_over_http(api_client: httpx.AsyncClien
             "missed_policy": "recover",
             "recover_within_minutes": 15,
             "triggers": [
-                {"weekdays": [4, 5], "hour": 21, "minute": 30},
-                {"weekdays": [4, 5], "hour": 8, "minute": 0},
-            ],
-            "steps": [
-                {"type": "wait", "params": {"seconds": 2}},
-                {"type": "wait", "params": {"seconds": 3}},
+                {
+                    "weekdays": [4, 5],
+                    "hour": 21,
+                    "minute": 30,
+                    "steps": [
+                        {"type": "wait", "params": {"seconds": 2}},
+                        {"type": "wait", "params": {"seconds": 3}},
+                    ],
+                },
+                {
+                    "weekdays": [4, 5],
+                    "hour": 8,
+                    "minute": 0,
+                    "steps": [{"type": "wait", "params": {"seconds": 4}}],
+                },
             ],
         },
     )
@@ -907,15 +1293,23 @@ async def test_a_routine_can_be_rewritten_over_http(api_client: httpx.AsyncClien
     # Rewriting keeps the switch where the person left it.
     assert body["enabled"] is False
     assert [item["hour"] for item in body["triggers"]] == [8, 21]
-    assert [item["params"]["seconds"] for item in body["steps"]] == [2, 3]
+    # Each time keeps its own actions, in the order they were written.
+    assert [item["params"]["seconds"] for item in body["triggers"][1]["steps"]] == [2, 3]
+    assert [item["params"]["seconds"] for item in body["triggers"][0]["steps"]] == [4]
     assert body["next_run_at"] is None
 
     missing = await api_client.put(
         "/api/routines/missing",
         json={
             "name": "Nessuna",
-            "triggers": [{"weekdays": [0], "hour": 7, "minute": 0}],
-            "steps": [{"type": "wait", "params": {"seconds": 1}}],
+            "triggers": [
+                {
+                    "weekdays": [0],
+                    "hour": 7,
+                    "minute": 0,
+                    "steps": [{"type": "wait", "params": {"seconds": 1}}],
+                }
+            ],
         },
     )
     assert missing.status_code == 404
@@ -927,11 +1321,7 @@ async def test_a_routine_without_times_or_actions_is_refused(
 ) -> None:
     no_triggers = await api_client.post(
         "/api/routines",
-        json={
-            "name": "Vuota",
-            "triggers": [],
-            "steps": [{"type": "wait", "params": {"seconds": 1}}],
-        },
+        json={"name": "Vuota", "triggers": []},
     )
     assert no_triggers.status_code == 422
     assert no_triggers.json()["translation_key"] == "errors.routine.triggers"
@@ -940,12 +1330,30 @@ async def test_a_routine_without_times_or_actions_is_refused(
         "/api/routines",
         json={
             "name": "Senza azioni",
-            "triggers": [{"weekdays": [0], "hour": 7, "minute": 0}],
-            "steps": [],
+            "triggers": [{"weekdays": [0], "hour": 7, "minute": 0, "steps": []}],
         },
     )
     assert no_steps.status_code == 422
-    assert no_steps.json()["translation_key"] == "errors.routine.steps"
+    assert no_steps.json()["translation_key"] == "errors.routine.time_steps"
+
+    # A time left without actions is the mistake this screen used to allow.
+    one_empty = await api_client.post(
+        "/api/routines",
+        json={
+            "name": "Fine senza comando",
+            "triggers": [
+                {
+                    "weekdays": [0],
+                    "hour": 7,
+                    "minute": 0,
+                    "steps": [{"type": "wait", "params": {"seconds": 1}}],
+                },
+                {"weekdays": [0], "hour": 19, "minute": 0, "steps": []},
+            ],
+        },
+    )
+    assert one_empty.status_code == 422
+    assert one_empty.json()["translation_key"] == "errors.routine.time_steps"
 
 
 @pytest.mark.asyncio
@@ -959,13 +1367,22 @@ async def test_a_routine_keeps_two_times_and_three_actions(
             "timezone": "Europe/Rome",
             "missed_policy": "skip",
             "triggers": [
-                {"weekdays": [0, 1, 2, 3, 4], "hour": 7, "minute": 0},
-                {"weekdays": [0, 1, 2, 3, 4], "hour": 19, "minute": 0},
-            ],
-            "steps": [
-                {"type": "wait", "params": {"seconds": 1}},
-                {"type": "wait", "params": {"seconds": 2}},
-                {"type": "wait", "params": {"seconds": 3}},
+                {
+                    "weekdays": [0, 1, 2, 3, 4],
+                    "hour": 7,
+                    "minute": 0,
+                    "steps": [
+                        {"type": "wait", "params": {"seconds": 1}},
+                        {"type": "wait", "params": {"seconds": 2}},
+                        {"type": "wait", "params": {"seconds": 3}},
+                    ],
+                },
+                {
+                    "weekdays": [0, 1, 2, 3, 4],
+                    "hour": 19,
+                    "minute": 0,
+                    "steps": [{"type": "wait", "params": {"seconds": 30}}],
+                },
             ],
         },
     )
@@ -973,11 +1390,12 @@ async def test_a_routine_keeps_two_times_and_three_actions(
     assert created.status_code == 201
     body = created.json()
     assert sorted(item["hour"] for item in body["triggers"]) == [7, 19]
-    assert [item["params"]["seconds"] for item in body["steps"]] == [1, 2, 3]
+    assert [item["params"]["seconds"] for item in body["triggers"][0]["steps"]] == [1, 2, 3]
+    assert [item["params"]["seconds"] for item in body["triggers"][1]["steps"]] == [30]
 
     listed = (await api_client.get("/api/routines")).json()
     assert listed[0]["triggers"][1]["minute"] == 0
-    assert len(listed[0]["steps"]) == 3
+    assert len(listed[0]["triggers"][0]["steps"]) == 3
 
     off = await api_client.patch(f"/api/routines/{body['id']}", json={"enabled": False})
     assert off.status_code == 200

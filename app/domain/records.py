@@ -14,6 +14,7 @@ StepType = Literal[
     "send_code",
     "send_code_name",
     "climate_temp",
+    "climate_step",
     "wait",
     "follow_me_enable",
     "follow_me_disable",
@@ -31,6 +32,7 @@ _STEP_TYPES = frozenset(
         "send_code",
         "send_code_name",
         "climate_temp",
+        "climate_step",
         "wait",
         "follow_me_enable",
         "follow_me_disable",
@@ -274,13 +276,13 @@ class RoutineStep:
         self,
         *,
         id: str,
-        routine_id: str,
+        trigger_id: str,
         position: int,
         type: StepType,
         params: Mapping[str, object],
     ) -> None:
         self.id = _identifier(id)
-        self.routine_id = _identifier(routine_id)
+        self.trigger_id = _identifier(trigger_id)
         if type_of(position) is not int or position < 0:
             raise _fail("errors.step.position", "Step position cannot be negative")
         self.position = position
@@ -455,6 +457,13 @@ def _step_params(step_type: str, params: Mapping[str, object]) -> dict[str, obje
                 "errors.step.params", "The temperature must be a whole number from 16 to 30"
             )
         return {"remote_id": _step_reference(params["remote_id"]), "temperature_c": temperature}
+    if step_type == "climate_step":
+        if set(params) != {"remote_id", "delta_c"}:
+            raise _fail("errors.step.params", "Step parameters do not match the step type")
+        delta = params["delta_c"]
+        if type_of(delta) is not int or delta == 0 or not -1 <= delta <= 1:
+            raise _fail("errors.step.params", "A climate step moves by one degree at a time")
+        return {"remote_id": _step_reference(params["remote_id"]), "delta_c": delta}
     field = _STEP_FIELDS[step_type]
     if set(params) != {field}:
         raise _fail("errors.step.params", "Step parameters do not match the step type")

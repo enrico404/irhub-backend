@@ -20,6 +20,8 @@ _TEMP_NIBBLE = {
     29: 0xA,
     30: 0xB,
 }
+# The reverse map, so a saved frame can be read back as the temperature it carries.
+NIBBLE_TEMP: dict[int, int] = {nibble: temp for temp, nibble in _TEMP_NIBBLE.items()}
 _LEAD = 0xB2
 _BIT_LENGTH = 48
 _HEADER_US = 2000
@@ -65,6 +67,50 @@ def is_midea_active_frame(frame: bytes) -> bool:
 def is_midea_follow_me_frame(frame: bytes) -> bool:
     """Return True if frame is a Midea 0xBA Follow Me command."""
     return midea_bytes(frame, lead=0xBA) is not None
+
+
+# Fan speed lives in the high nibble of the third byte. Three is also the value the
+# plain power-on frame carries, so "no fan byte" and "fan 3" look the same.
+_FAN_NIBBLE = {"auto": 0xB, "1": 0x9, "2": 0x5, "3": 0x3}
+_FAN_BIT_MASK = 0xF0
+
+
+def midea_fan_level(frame: bytes) -> str | None:
+    """Return the fan speed a Midea frame asks for, or None when it is not a B2 frame."""
+    values = midea_bytes(frame)
+    if values is None:
+        return None
+    nibble = (values[2] & _FAN_BIT_MASK) >> 4
+    for level, expected in _FAN_NIBBLE.items():
+        if nibble == expected:
+            return level
+    return None
+
+
+def with_midea_fan(frame: bytes, fan_level: str) -> bytes:
+    """Return the same command with another fan speed written into the third byte.
+
+    Setting a temperature rewrites the frame it starts from, so that frame decides the
+    fan too. Without this, the fan came from whichever learned button was newest.
+    """
+    nibble = _FAN_NIBBLE.get(fan_level)
+    if nibble is None:
+        raise IrFrameError("Unknown fan speed")
+    values = midea_bytes(frame)
+    if values is None:
+        raise IrFrameError("The frame is not a Midea command")
+    pulses = decode_pulses(frame)
+    extracted = _extract(pulses)
+    if extracted is None:
+        raise IrFrameError("The frame is not a Midea command")
+    bits, zero_us, one_us = extracted
+    updated = [*values]
+    updated[2] = (nibble << 4) | (updated[2] & 0x0F)
+    updated[3] = (~updated[2]) & 0xFF
+    desired = _bits_of(updated)
+    if len(bits) >= 2 * _BIT_LENGTH:
+        desired = [*desired, *desired]
+    return encode_pulses(_replace(pulses, desired, zero_us, one_us))
 
 
 def with_midea_temp(frame: bytes, temperature_c: int) -> bytes:

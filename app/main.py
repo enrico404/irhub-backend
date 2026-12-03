@@ -166,6 +166,7 @@ def create_app(
         clock=SystemClock(),
         send_named=app.state.remotes.send_code_by_name,
         send_temperature=app.state.remotes.send_midea_temperature,
+        step_temperature=app.state.remotes.step_midea_temperature,
         activate=activate_profile,
         events=events,
     )

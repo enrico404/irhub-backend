@@ -19,8 +19,9 @@ Se la lettura è più vecchia di `stale_after_seconds`, il profilo passa a `degr
 
 ## Routine
 
-Una routine ha uno o più orari (`routine_triggers`) e un solo elenco di passi (`routine_steps`)
-condiviso da tutti gli orari. I passi sono:
+Una routine ha uno o più orari (`routine_triggers`) e **ogni orario ha le sue azioni**
+(`routine_steps.trigger_id`): l'inizio accende, la fine spegne, e una modifica a un orario non
+tocca gli altri. I passi sono:
 
 | tipo | parametri | effetto |
 |---|---|---|
@@ -30,6 +31,11 @@ condiviso da tutti gli orari. I passi sono:
 | `follow_me_enable` | `profile_id` | abilita e attiva subito Follow Me |
 | `follow_me_disable` | `profile_id` | disabilita Follow Me |
 | `wait` | `seconds` | attesa fra due comandi |
+
+Ogni orario deve avere almeno un passo: un orario vuoto è rifiutato al salvataggio
+(`errors.routine.time_steps`), non alle sette del mattino. La migrazione `008_steps_per_trigger`
+ha copiato le azioni condivise su tutti gli orari delle routine già salvate, che quindi continuano
+a fare esattamente quello che facevano.
 
 `climate_temp` funziona solo sui condizionatori Midea: `app/services/midea.py` estrae i bit, cambia
 il nibble della temperatura e il suo complemento, poi ricodifica le pulsazioni. Per gli altri

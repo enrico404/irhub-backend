@@ -410,7 +410,13 @@ def test_changing_the_fan_speed_does_not_rearm_follow_me() -> None:
 
     service.send_code_by_name(remote_id, "fan-auto")
 
-    assert driver.sent == [(RM4.mac, auto)]
+    assert len(driver.sent) == 1
+    sent = midea_bytes(driver.sent[0][1])
+    assert sent is not None
+    # Auto is the speed the button asks for; the degrees follow the saved target instead
+    # of the one baked into the learned frame.
+    assert (sent[2] & 0xF0) >> 4 == 0xB
+    assert sent[4] >> 4 == 0x7  # 22, the remote's default target
     assert rearmed == []
     database.close()
 
@@ -442,6 +448,186 @@ def test_setting_a_temperature_keeps_follow_me_silent() -> None:
 
     assert len(driver.sent) == 1
     assert rearmed == []
+    database.close()
+
+
+def test_a_degree_up_moves_from_the_current_target_not_from_the_learned_button() -> None:
+    """The bug: a learned "up" was captured at 23, so "one degree up" from 21 sent 23."""
+    database, driver, service, _device_id, remote_id = _world()
+    # The learned buttons carry the temperature of the moment they were captured.
+    service.import_codes(
+        remote_id,
+        [
+            ImportedCode(name="up", frame_hex=frame_to_hex(_midea(23))),
+            ImportedCode(name="down", frame_hex=frame_to_hex(_midea(23))),
+        ],
+    )
+    service.update_remote(remote_id, target_c=21)
+
+    assert service.step_midea_temperature(remote_id, 1) == 22
+
+    values = midea_bytes(driver.sent[-1][1])
+    assert values is not None
+    assert values[4] >> 4 == 0x7  # 22 degrees
+    # The new target is remembered, so the next step starts from there.
+    assert service.update_remote(remote_id, target_c=None).target_c == 22
+    database.close()
+
+
+def test_a_degree_down_from_the_saved_target_and_the_edges_hold() -> None:
+    database, _driver, service, _device_id, remote_id = _world()
+    service.import_codes(
+        remote_id, [ImportedCode(name="power", frame_hex=frame_to_hex(_midea(22)))]
+    )
+    service.update_remote(remote_id, target_c=18)
+
+    assert service.step_midea_temperature(remote_id, -1) == 17
+    # Below the lowest temperature the air conditioner knows, it stays at 17.
+    assert service.step_midea_temperature(remote_id, -1) == 17
+    database.close()
+
+
+def test_a_degree_step_never_goes_above_the_highest_temperature() -> None:
+    database, _driver, service, _device_id, remote_id = _world()
+    service.import_codes(
+        remote_id, [ImportedCode(name="power", frame_hex=frame_to_hex(_midea(22)))]
+    )
+    service.update_remote(remote_id, target_c=30)
+
+    assert service.step_midea_temperature(remote_id, 1) == 30
+    database.close()
+
+
+def test_a_leap_from_the_frame_starting_point_is_not_the_learned_button() -> None:
+    """From a target of 21, a step goes to 22; the learned 23 must not be sent."""
+    database, driver, service, _device_id, remote_id = _world()
+    service.import_codes(
+        remote_id,
+        [ImportedCode(name="up", frame_hex=frame_to_hex(_midea(23)))],
+    )
+    service.update_remote(remote_id, target_c=21)
+
+    service.step_midea_temperature(remote_id, 1)
+
+    values = midea_bytes(driver.sent[-1][1])
+    assert values is not None
+    assert values[4] >> 4 == 0x7  # 22 degrees, not the 0x5 of the learned 23
+    database.close()
+
+
+def test_a_routine_keeps_the_saved_fan_speed_not_the_newest_learned_button() -> None:
+    """The bug: fan-auto was learned last, so every routine turned the AC on at auto."""
+    database, driver, service, _device_id, remote_id = _world()
+    service.import_codes(
+        remote_id,
+        [
+            ImportedCode(name="power", frame_hex=frame_to_hex(_midea_frame(0xB2, 0x3F, 0x6C))),
+            ImportedCode(name="fan-3", frame_hex=frame_to_hex(_midea_frame(0xB2, 0x3F, 0x6C))),
+            ImportedCode(name="fan-auto", frame_hex=frame_to_hex(_midea_frame(0xB2, 0xBF, 0x6C))),
+        ],
+    )
+    # The user set fan 3: that is the speed the routine must send.
+    service.update_remote(remote_id, target_c=21, fan_level="3")
+
+    service.send_midea_temperature(remote_id, 21)
+
+    values = midea_bytes(driver.sent[-1][1])
+    assert values is not None
+    assert (values[2] & 0xF0) >> 4 == 0x3  # fan 3, not the learned auto (0xB)
+    assert values[3] == (~values[2]) & 0xFF
+    database.close()
+
+
+def test_every_saved_fan_speed_reaches_the_frame() -> None:
+    database, driver, service, _device_id, remote_id = _world()
+    service.import_codes(
+        remote_id, [ImportedCode(name="power", frame_hex=frame_to_hex(_midea(22)))]
+    )
+
+    for level, nibble in (("1", 0x9), ("2", 0x5), ("3", 0x3), ("auto", 0xB)):
+        service.update_remote(remote_id, fan_level=level)
+        service.send_midea_temperature(remote_id, 22)
+        values = midea_bytes(driver.sent[-1][1])
+        assert values is not None
+        assert (values[2] & 0xF0) >> 4 == nibble, level
+    database.close()
+
+
+def test_a_learned_fan_button_keeps_the_temperature_where_it_is() -> None:
+    """The bug: fan buttons were captured at 21, so pressing one moved 25 back to 21."""
+    database, driver, service, _device_id, remote_id = _world()
+    service.import_codes(
+        remote_id,
+        [
+            ImportedCode(name="power", frame_hex=frame_to_hex(_midea(22))),
+            # Captured while the AC was at 21, like the real remote.
+            ImportedCode(name="fan-2", frame_hex=frame_to_hex(_midea_frame(0xB2, 0x5F, 0x6C))),
+        ],
+    )
+    service.update_remote(remote_id, target_c=25)
+
+    service.send_code_by_name(remote_id, "fan-2")
+
+    values = midea_bytes(driver.sent[-1][1])
+    assert values is not None
+    assert (values[2] & 0xF0) >> 4 == 0x5  # fan 2, from the learned button
+    assert values[4] >> 4 == 0xC  # 25 degrees, not the 21 baked into the button
+    assert values[5] == (~values[4]) & 0xFF
+    database.close()
+
+
+def test_a_fan_button_leaves_the_saved_target_alone() -> None:
+    database, _driver, service, _device_id, remote_id = _world()
+    service.import_codes(
+        remote_id,
+        [ImportedCode(name="fan-1", frame_hex=frame_to_hex(_midea_frame(0xB2, 0x9F, 0x6C)))],
+    )
+    service.update_remote(remote_id, target_c=24)
+
+    service.send_code_by_name(remote_id, "fan-1")
+
+    assert service.update_remote(remote_id, target_c=None).target_c == 24
+    database.close()
+
+
+def test_a_fan_button_saves_the_speed_it_sent() -> None:
+    """Pressing fan 2 in Clima must leave the screen showing 2, not the old level."""
+    database, _driver, service, _device_id, remote_id = _world()
+    service.import_codes(
+        remote_id,
+        [
+            ImportedCode(name="fan-1", frame_hex=frame_to_hex(_midea_frame(0xB2, 0x9F, 0x6C))),
+            ImportedCode(name="fan-2", frame_hex=frame_to_hex(_midea_frame(0xB2, 0x5F, 0x6C))),
+            ImportedCode(name="fan-auto", frame_hex=frame_to_hex(_midea_frame(0xB2, 0xBF, 0x6C))),
+        ],
+    )
+    service.update_remote(remote_id, fan_level="1")
+
+    service.send_code_by_name(remote_id, "fan-2")
+    assert service.update_remote(remote_id, target_c=None).fan_level == "2"
+
+    service.send_code_by_name(remote_id, "fan-auto")
+    assert service.update_remote(remote_id, target_c=None).fan_level == "auto"
+    database.close()
+
+
+def test_a_temperature_button_still_does_not_rewrite_the_fan_speed() -> None:
+    """A learned "up" keeps its own frame: it is not a fan button and must not be touched."""
+    database, driver, service, _device_id, remote_id = _world()
+    service.import_codes(
+        remote_id,
+        [ImportedCode(name="up", frame_hex=frame_to_hex(_midea_frame(0xB2, 0x9F, 0x7C)))],
+    )
+    service.update_remote(remote_id, target_c=25, fan_level="3")
+
+    service.send_code_by_name(remote_id, "up")
+
+    values = midea_bytes(driver.sent[-1][1])
+    assert values is not None
+    # The learned frame goes out as captured: fan 1 at 22 degrees, and the target follows.
+    assert (values[2] & 0xF0) >> 4 == 0x9
+    assert values[4] >> 4 == 0x7
+    assert service.update_remote(remote_id, target_c=None).target_c == 22
     database.close()
 
 

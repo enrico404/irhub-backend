@@ -17,15 +17,16 @@ from app.services.scheduler import Scheduler, StepDraft, TriggerDraft
 router = APIRouter(prefix="/routines", dependencies=[Depends(require_access)])
 
 
+class StepBody(BaseModel):
+    type: StepType
+    params: dict[str, object]
+
+
 class TriggerBody(BaseModel):
     weekdays: list[int]
     hour: int
     minute: int
-
-
-class StepBody(BaseModel):
-    type: StepType
-    params: dict[str, object]
+    steps: list[StepBody]
 
 
 class RoutineBody(BaseModel):
@@ -35,11 +36,16 @@ class RoutineBody(BaseModel):
     recover_within_minutes: int | None = None
     enabled: bool = True
     triggers: list[TriggerBody]
-    steps: list[StepBody]
 
 
 class RoutineUpdateBody(BaseModel):
     enabled: bool
+
+
+class StepResponse(BaseModel):
+    position: int
+    type: str
+    params: dict[str, object]
 
 
 class TriggerResponse(BaseModel):
@@ -47,12 +53,7 @@ class TriggerResponse(BaseModel):
     weekdays: list[int]
     hour: int
     minute: int
-
-
-class StepResponse(BaseModel):
-    position: int
-    type: str
-    params: dict[str, object]
+    steps: list[StepResponse]
 
 
 class RunResponse(BaseModel):
@@ -70,7 +71,6 @@ class RoutineResponse(BaseModel):
     missed_policy: str
     recover_within_minutes: int | None
     triggers: list[TriggerResponse]
-    steps: list[StepResponse]
     next_run_at: datetime | None
     recent_runs: list[RunResponse]
 
@@ -96,7 +96,6 @@ def create_routine(body: RoutineBody, request: Request) -> RoutineResponse:
         recover_within_minutes=body.recover_within_minutes,
         enabled=body.enabled,
         triggers=_drafts(body.triggers),
-        steps=_steps(body.steps),
     )
     return _routine(scheduler, routine)
 
@@ -112,7 +111,6 @@ def replace_routine(routine_id: str, body: RoutineBody, request: Request) -> Rou
         missed_policy=body.missed_policy,
         recover_within_minutes=body.recover_within_minutes,
         triggers=_drafts(body.triggers),
-        steps=_steps(body.steps),
     )
     return _routine(scheduler, routine)
 
@@ -125,7 +123,9 @@ def update_routine(routine_id: str, body: RoutineUpdateBody, request: Request) -
 
 @router.get("/{routine_id}/triggers")
 def list_triggers(routine_id: str, request: Request) -> list[TriggerResponse]:
-    return [_trigger(item) for item in _scheduler(request).triggers(routine_id)]
+    scheduler = _scheduler(request)
+    detail = scheduler.detail(scheduler.routine(routine_id))
+    return [_trigger(item, detail.steps) for item in detail.triggers]
 
 
 @router.get("/{routine_id}/steps")
@@ -145,7 +145,12 @@ def delete_routine(routine_id: str, request: Request) -> None:
 
 def _drafts(triggers: list[TriggerBody]) -> list[TriggerDraft]:
     return [
-        TriggerDraft(weekdays=tuple(item.weekdays), hour=item.hour, minute=item.minute)
+        TriggerDraft(
+            weekdays=tuple(item.weekdays),
+            hour=item.hour,
+            minute=item.minute,
+            steps=tuple(_steps(item.steps)),
+        )
         for item in triggers
     ]
 
@@ -163,19 +168,19 @@ def _routine(scheduler: Scheduler, routine: Routine) -> RoutineResponse:
         timezone=routine.timezone,
         missed_policy=routine.missed_policy,
         recover_within_minutes=routine.recover_within_minutes,
-        triggers=[_trigger(item) for item in detail.triggers],
-        steps=[_step(item) for item in detail.steps],
+        triggers=[_trigger(item, detail.steps) for item in detail.triggers],
         next_run_at=detail.next_run_at,
         recent_runs=[_run(item) for item in detail.recent_runs],
     )
 
 
-def _trigger(trigger: RoutineTrigger) -> TriggerResponse:
+def _trigger(trigger: RoutineTrigger, steps: list[RoutineStep]) -> TriggerResponse:
     return TriggerResponse(
         id=trigger.id,
         weekdays=list(trigger.weekdays),
         hour=trigger.hour,
         minute=trigger.minute,
+        steps=[_step(item) for item in steps if item.trigger_id == trigger.id],
     )
 
 

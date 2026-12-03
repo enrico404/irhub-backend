@@ -299,21 +299,21 @@ class Database:
     def add_step(self, step: RoutineStep) -> None:
         self._execute(
             """
-            INSERT INTO routine_steps (id, routine_id, position, type, params)
+            INSERT INTO routine_steps (id, trigger_id, position, type, params)
             VALUES (?, ?, ?, ?, ?)
             """,
-            (step.id, step.routine_id, step.position, step.type, _dump(step.params)),
+            (step.id, step.trigger_id, step.position, step.type, _dump(step.params)),
         )
 
-    def list_steps(self, routine_id: str) -> list[RoutineStep]:
+    def list_steps(self, trigger_id: str) -> list[RoutineStep]:
         rows = self._all(
-            "SELECT * FROM routine_steps WHERE routine_id = ? ORDER BY position",
-            (routine_id,),
+            "SELECT * FROM routine_steps WHERE trigger_id = ? ORDER BY position",
+            (trigger_id,),
         )
         return [_step(row) for row in rows]
 
-    def delete_steps(self, routine_id: str) -> None:
-        self._execute("DELETE FROM routine_steps WHERE routine_id = ?", (routine_id,))
+    def delete_steps(self, trigger_id: str) -> None:
+        self._execute("DELETE FROM routine_steps WHERE trigger_id = ?", (trigger_id,))
 
     def add_run(self, run: RoutineRun) -> None:
         self._execute(
@@ -602,7 +602,7 @@ def _step(row: sqlite3.Row) -> RoutineStep:
     params = _load(row["params"])
     return RoutineStep(
         id=row["id"],
-        routine_id=row["routine_id"],
+        trigger_id=row["trigger_id"],
         position=row["position"],
         type=row["type"],
         params=params,  # type: ignore[arg-type]
