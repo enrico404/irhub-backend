@@ -74,6 +74,26 @@ def test_a_path_outside_the_frontend_returns_the_page(tmp_path: Path) -> None:
     assert frontend_file(tmp_path, "manca") == index
 
 
+async def test_a_missing_static_file_is_a_404_not_the_page(tmp_path: Path) -> None:
+    (tmp_path / "index.html").write_text("pagina", encoding="utf-8")
+    icons = tmp_path / "icons"
+    icons.mkdir()
+    (icons / "icon-192.22471d62.png").write_bytes(b"\x89PNG")
+    app = FastAPI()
+    assert attach_frontend(app, tmp_path) is True
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        missing_icon = await client.get("/icons/icon-192.png")
+        missing_asset = await client.get("/assets/index-vecchio.js")
+        page = await client.get("/devices")
+
+    assert missing_icon.status_code == 404
+    assert missing_asset.status_code == 404
+    assert page.status_code == 200
+    assert "pagina" in page.text
+
+
 def test_missing_frontend_is_skipped(tmp_path: Path) -> None:
     app = FastAPI()
 
@@ -82,6 +102,7 @@ def test_missing_frontend_is_skipped(tmp_path: Path) -> None:
 
 async def test_a_digested_icon_is_cached_for_good(tmp_path: Path) -> None:
     (tmp_path / "index.html").write_text("pagina", encoding="utf-8")
+    (tmp_path / "manifest.webmanifest").write_text("{}", encoding="utf-8")
     icons = tmp_path / "icons"
     icons.mkdir()
     (icons / "icon-192.22471d62.png").write_bytes(b"\x89PNG")

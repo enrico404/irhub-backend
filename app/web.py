@@ -2,7 +2,7 @@ import re
 import socket
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -19,6 +19,9 @@ _NO_CACHE = {"Cache-Control": "no-cache"}
 # is published under a new name, never under the old one.
 _IMMUTABLE = {"Cache-Control": "public, max-age=31536000, immutable"}
 _DIGESTED = re.compile(r"\.[0-9a-f]{8}\.(?:png|svg|ico)$")
+# A client asks for these to render the page, never to navigate it, so a miss
+# must stay a miss: handing back index.html would be HTML where a PNG belongs.
+_STATIC = frozenset({".png", ".svg", ".ico", ".css", ".js", ".webmanifest", ".json", ".woff2"})
 
 
 def default_frontend_dist() -> Path:
@@ -40,9 +43,17 @@ def attach_frontend(app: FastAPI, directory: Path | None = None) -> bool:
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def frontend_page(full_path: str) -> FileResponse:
-        return frontend_response(frontend_file(root, full_path))
+        path = frontend_file(root, full_path)
+        if path == index and static_missing(full_path):
+            raise HTTPException(status_code=404)
+        return frontend_response(path)
 
     return True
+
+
+def static_missing(full_path: str) -> bool:
+    """True when the request names a file the page embeds, not a page route."""
+    return Path(full_path).suffix.lower() in _STATIC
 
 
 def frontend_response(path: Path) -> FileResponse:
