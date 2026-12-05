@@ -71,7 +71,7 @@ npm run deploy
 
 Lo stesso comando, dalla cartella del frontend, fa la stessa cosa. `DEPLOY_HOST` vuoto pubblica la porta su questo computer e stampa anche l'indirizzo da aprire sul telefono, nella stessa Wi-Fi.
 
-Prima di quell'indirizzo, compila `ACCESS_TOKEN` (se è vuota, il deploy ne scrive una) e sul telefono incollala in Impostazioni. `BROADLINK_DRIVER=real` parla con i dispositivi veri.
+Con `ACCESS_TOKEN` vuota l'app è aperta a chi è sulla stessa rete, senza chiave da incollare sui telefoni. `BROADLINK_DRIVER=real` parla con i dispositivi veri.
 
 Per il Raspberry compila là, via SSH, e usa la rete della macchina così i BroadLink rispondono alla scoperta. In `.env`:
 

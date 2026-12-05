@@ -459,6 +459,36 @@ async def test_a_saved_tapo_password_is_not_sent_back() -> None:
     database.close()
 
 
+def test_a_new_tapo_sensor_reuses_the_saved_hub_password() -> None:
+    database = Database(":memory:")
+    service = SensorService(database=database, http=FakeHttp())
+    service.add_sensor(
+        name="Sensore Sala",
+        adapter_type="tapo",
+        config={
+            "host": "192.168.1.84",
+            "username": "casa@example.com",
+            "password": "secret-tapo",
+            "child_id": "sala",
+        },
+    )
+
+    camera = service.add_sensor(
+        name="Sensore Camera",
+        adapter_type="tapo",
+        config={
+            "host": "192.168.1.84",
+            "username": "casa@example.com",
+            "password": "",
+            "child_id": "camera",
+        },
+    )
+
+    assert camera.config["password"] == "secret-tapo"
+    assert camera.config["child_id"] == "camera"
+    database.close()
+
+
 def test_two_tapo_sensors_on_one_hub_are_read_together() -> None:
     database = Database(":memory:")
     tapo = FakeTapo()

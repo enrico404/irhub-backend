@@ -58,6 +58,20 @@ class SensorService:
     ) -> Sensor:
         config = {} if config is None else dict(config)
         if adapter_type == "tapo":
+            password = config.get("password")
+            host = config.get("host")
+            username = config.get("username")
+            if (
+                (not isinstance(password, str) or not password)
+                and isinstance(host, str)
+                and isinstance(username, str)
+            ):
+                try:
+                    saved = self._saved_tapo_password(host, username)
+                except ValidationError:
+                    saved = ""
+                if saved:
+                    config["password"] = saved
             config = _tapo_config(config)
         sensor = Sensor(
             id=uuid4().hex,

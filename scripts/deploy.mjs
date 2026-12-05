@@ -1,6 +1,5 @@
-import { randomBytes } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, readFileSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -61,17 +60,6 @@ if (!existsSync(resolve(frontend, 'package.json'))) {
   fail(`Manca il frontend accanto al backend: ${frontend}`)
 }
 
-function ensureAccessToken(path, values) {
-  if ((values.ACCESS_TOKEN ?? '').trim()) return values
-  const token = randomBytes(32).toString('hex')
-  const text = readFileSync(path, 'utf8')
-  const next = text.replace(/^ACCESS_TOKEN=.*$/m, `ACCESS_TOKEN=${token}`)
-  if (next === text) fail('Aggiungi ACCESS_TOKEN in .env.')
-  writeFileSync(path, next)
-  console.log('ACCESS_TOKEN era vuota: ne ho scritta una in .env. Incollala in Impostazioni.')
-  return { ...values, ACCESS_TOKEN: token }
-}
-
 function lanUrls(port) {
   const urls = []
   for (const entries of Object.values(networkInterfaces())) {
@@ -89,7 +77,7 @@ function lanUrls(port) {
   return urls
 }
 
-const file = ensureAccessToken(envFile, readEnv(envFile))
+const file = readEnv(envFile)
 const deployHost = (file.DEPLOY_HOST ?? '').trim()
 const deployUser = (file.DEPLOY_USER ?? '').trim()
 const sshPort = (file.DEPLOY_SSH_PORT ?? '22').trim() || '22'
