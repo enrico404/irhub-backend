@@ -1,0 +1,3 @@
+services:
+  irhub:
+    network_mode: host

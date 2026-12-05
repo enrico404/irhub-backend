@@ -1,4 +1,5 @@
 import asyncio
+from datetime import UTC, datetime
 from threading import Thread
 
 import httpx
@@ -15,9 +16,10 @@ from app.domain.errors import (
     LearnCancelled,
     LearnTimeout,
     RemoteNotFound,
+    SensorNotFound,
     ValidationError,
 )
-from app.domain.records import Code, Sensor
+from app.domain.records import Code, Codec, Device, FollowMeProfile, Sensor
 from app.domain.settings import settings_from_mapping
 from app.ir.frames import decode_pulses, encode_pulses, frame_to_hex
 from app.main import create_app
@@ -641,3 +643,186 @@ def test_a_raw_frame_keeps_follow_me_silent() -> None:
     assert len(driver.sent) == 1
     assert rearmed == []
     database.close()
+
+
+def test_clone_copies_codes_and_a_disabled_follow_me_onto_the_chosen_device() -> None:
+    database, _driver, service, device_id, remote_id = _world()
+    now = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
+    packet = _packet()
+    database.add_code(
+        Code(
+            id="power",
+            remote_id=remote_id,
+            name="power",
+            frame_hex=frame_to_hex(packet),
+            pulses_us=tuple(decode_pulses(packet)),
+            label="on",
+            created_at=now,
+        )
+    )
+    service.update_remote(remote_id, sensor_id="room", target_c=24, fan_level="2")
+    database.add_sensor(Sensor(id="camera", name="Camera", adapter_type="manual", config={}))
+    database.add_device(
+        Device(
+            id="other-device",
+            name="Camera RM",
+            ip="192.168.1.30",
+            mac="11:22:33:44:55:66",
+            model="rm4_mini",
+            devtype=0x51DA,
+            auth_state="authenticated",
+            last_seen_at=None,
+            created_at=now,
+        )
+    )
+    database.add_codec(
+        Codec(id="codec-1", name="Midea", type="protocol", config={"protocol": "midea_follow_me"})
+    )
+    database.add_profile(
+        FollowMeProfile(
+            id="follow-1",
+            name="Segui Clima",
+            device_id=device_id,
+            sensor_id="room",
+            codec_id="codec-1",
+            interval_seconds=180,
+            stale_after_seconds=900,
+            temp_min_c=-10,
+            temp_max_c=50,
+            activation_code_id="power",
+            mode="live",
+            enabled=True,
+            fallback_code_id=None,
+        )
+    )
+
+    cloned = service.clone_remote(
+        remote_id,
+        name="Clima camera",
+        device_id="other-device",
+        sensor_id="camera",
+    )
+
+    assert cloned.remote.device_id == "other-device"
+    assert cloned.remote.name == "Clima camera"
+    assert cloned.remote.sensor_id == "camera"
+    assert cloned.remote.target_c == 24
+    assert cloned.remote.fan_level == "2"
+    assert cloned.remote.icon == "ac"
+    copies = service.list_codes(cloned.remote.id)
+    assert [(code.name, code.frame_hex, code.label) for code in copies] == [
+        ("power", frame_to_hex(packet), "on")
+    ]
+    assert copies[0].id != "power"
+    assert service.list_codes(remote_id)[0].id == "power"
+    assert database.get_remote(remote_id).sensor_id == "room"
+    profile = database.get_profile(cloned.follow_profile_id or "")
+    assert profile is not None
+    assert profile.enabled is False
+    assert profile.device_id == "other-device"
+    assert profile.sensor_id == "camera"
+    assert profile.codec_id == "codec-1"
+    assert profile.activation_code_id == copies[0].id
+    assert profile.mode == "live"
+    assert profile.interval_seconds == 180
+    assert profile.name == "Segui Clima camera"
+    assert database.get_profile("follow-1").enabled is True
+    database.close()
+
+
+def test_clone_without_follow_me_still_copies_the_codes() -> None:
+    database, _driver, service, device_id, remote_id = _world()
+    packet = _packet()
+    service.import_codes(remote_id, [ImportedCode(name="power", frame_hex=frame_to_hex(packet))])
+
+    cloned = service.clone_remote(
+        remote_id,
+        name="Copia",
+        device_id=device_id,
+        sensor_id="room",
+    )
+
+    assert cloned.follow_profile_id is None
+    assert [code.name for code in service.list_codes(cloned.remote.id)] == ["power"]
+    assert len(service.list_codes(remote_id)) == 1
+    database.close()
+
+
+def test_clone_refuses_a_missing_sensor_without_creating_a_remote() -> None:
+    database, _driver, service, device_id, remote_id = _world()
+
+    with pytest.raises(SensorNotFound):
+        service.clone_remote(
+            remote_id,
+            name="Copia",
+            device_id=device_id,
+            sensor_id="missing",
+        )
+
+    assert [item.id for item in service.list_remotes(device_id)] == [remote_id]
+    database.close()
+
+
+def test_clone_refuses_a_blank_name_without_creating_a_remote() -> None:
+    database, _driver, service, device_id, remote_id = _world()
+
+    with pytest.raises(ValidationError) as error:
+        service.clone_remote(remote_id, name="  ", device_id=device_id, sensor_id="room")
+
+    assert error.value.translation_key == "errors.remote.name"
+    assert [item.id for item in service.list_remotes(device_id)] == [remote_id]
+    database.close()
+
+
+@pytest.mark.asyncio
+async def test_the_clone_endpoint_copies_the_climate(
+    api_client: tuple[httpx.AsyncClient, FakeDriver],
+) -> None:
+    client, driver = api_client
+    packet = _packet()
+    created = await client.post("/api/devices", json={"ip": RM4.ip, "name": "Soggiorno"})
+    device_id = created.json()["id"]
+    sensor = await client.post(
+        "/api/sensors",
+        json={"name": "Stanza", "adapter_type": "manual", "config": {}},
+    )
+    sensor_id = sensor.json()["id"]
+    remote = await client.post(
+        f"/api/devices/{device_id}/remotes",
+        json={"name": "Clima", "icon": "climate"},
+    )
+    remote_id = remote.json()["id"]
+    patched = await client.patch(
+        f"/api/remotes/{remote_id}",
+        json={"sensor_id": sensor_id, "target_c": 21, "fan_level": "1"},
+    )
+    assert patched.status_code == 200
+    driver.learn_queue[RM4.mac] = [packet]
+    learned = await client.post(f"/api/remotes/{remote_id}/learn", json={"name": "Accendi"})
+    assert learned.status_code == 201
+
+    cloned = await client.post(
+        f"/api/remotes/{remote_id}/clone",
+        json={"name": "Copia", "device_id": device_id, "sensor_id": sensor_id},
+    )
+
+    assert cloned.status_code == 201
+    body = cloned.json()
+    assert body["id"] != remote_id
+    assert body["name"] == "Copia"
+    assert body["target_c"] == 21
+    assert body["fan_level"] == "1"
+    assert body["sensor_id"] == sensor_id
+    assert body["follow_profile_id"] is None
+    codes = await client.get(f"/api/remotes/{body['id']}/codes")
+    assert codes.status_code == 200
+    assert codes.json()[0]["name"] == "Accendi"
+    assert codes.json()[0]["frame_hex"] == frame_to_hex(packet)
+    assert codes.json()[0]["id"] != learned.json()["id"]
+    original = await client.get(f"/api/remotes/{remote_id}/codes")
+    assert len(original.json()) == 1
+    missing = await client.post(
+        f"/api/remotes/{remote_id}/clone",
+        json={"name": "Copia", "device_id": device_id, "sensor_id": "missing"},
+    )
+    assert missing.status_code == 404

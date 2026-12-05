@@ -60,6 +60,28 @@ All'avvio stampa l'indirizzo da aprire sul telefono, per esempio
 
 Con `make` installato, gli stessi comandi sono `make install` e `make run`.
 
+## Docker
+
+Un solo container serve la pagina e l'API. Il database sta nel volume `irhub-data`, quindi un aggiornamento non lo cancella. Il tetto di memoria del container è 256 MB.
+
+```powershell
+copy .env.example .env
+npm run deploy
+```
+
+Lo stesso comando, dalla cartella del frontend, fa la stessa cosa. `DEPLOY_HOST` vuoto pubblica la porta su questo computer e stampa anche l'indirizzo da aprire sul telefono, nella stessa Wi-Fi.
+
+Prima di quell'indirizzo, compila `ACCESS_TOKEN` (se è vuota, il deploy ne scrive una) e sul telefono incollala in Impostazioni. `BROADLINK_DRIVER=real` parla con i dispositivi veri.
+
+Per il Raspberry compila là, via SSH, e usa la rete della macchina così i BroadLink rispondono alla scoperta. In `.env`:
+
+```text
+DEPLOY_HOST=192.168.1.50
+DEPLOY_USER=il-tuo-utente
+```
+
+L'utente SSH deve poter usare Docker senza password. Poi di nuovo `npm run deploy`: ricostruisce l'immagine e ricrea il container. Dentro il container l'ascolto è su `0.0.0.0` e il database è `/data/irhub.sqlite3`, qualunque sia `HOST` o `DATABASE_PATH` nel file.
+
 | Comando | Effetto |
 | --- | --- |
 | `dev` | Ricarica automatica, porta 8000 |
@@ -81,6 +103,10 @@ Copia `.env.example` in `.env`. Le variabili d'ambiente del processo vincono sul
 | `ACCESS_TOKEN` | vuoto | Token Bearer. Se manca, l'app parte e lo segnala nel log |
 | `BROADLINK_DRIVER` | `fake` | `fake` in memoria, `real` per l'hardware |
 | `WIFI_PROVISIONING` | `1` | Invia le credenziali Wi-Fi a un dispositivo in modalità AP |
+| `DEPLOY_HOST` | vuoto | Macchina del container. Vuoto: questo computer. Un IP: il Raspberry, via SSH |
+| `DEPLOY_USER` | vuoto | Utente SSH, obbligatorio se `DEPLOY_HOST` è impostato |
+| `DEPLOY_SSH_PORT` | `22` | Porta SSH della macchina di destinazione |
+| `DEPLOY_NETWORK` | vuoto | `bridge` su questo PC, `host` sul Raspberry. Vuoto sceglie da solo |
 
 `.env` è ignorato da Git. Non mettere segreti nel repository.
 

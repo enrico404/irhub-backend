@@ -34,6 +34,16 @@ class RemoteUpdateRequest(BaseModel):
     fan_level: str | None = None
 
 
+class CloneRemoteRequest(BaseModel):
+    name: str
+    device_id: str
+    sensor_id: str
+
+
+class CloneRemoteResponse(RemoteResponse):
+    follow_profile_id: str | None = None
+
+
 class LearnRequest(BaseModel):
     name: str
     timeout: float = Field(default=30, ge=1, le=600)
@@ -121,6 +131,28 @@ def update_remote(remote_id: str, body: RemoteUpdateRequest, request: Request) -
 @router.delete("/remotes/{remote_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_remote(remote_id: str, request: Request) -> None:
     _service(request).delete_remote(remote_id)
+
+
+@router.post("/remotes/{remote_id}/clone", status_code=status.HTTP_201_CREATED)
+def clone_remote(remote_id: str, body: CloneRemoteRequest, request: Request) -> CloneRemoteResponse:
+    cloned = _service(request).clone_remote(
+        remote_id,
+        name=body.name,
+        device_id=body.device_id,
+        sensor_id=body.sensor_id,
+    )
+    remote = _remote(cloned.remote)
+    return CloneRemoteResponse(
+        id=remote.id,
+        device_id=remote.device_id,
+        name=remote.name,
+        icon=remote.icon,
+        sort_order=remote.sort_order,
+        sensor_id=remote.sensor_id,
+        target_c=remote.target_c,
+        fan_level=remote.fan_level,
+        follow_profile_id=cloned.follow_profile_id,
+    )
 
 
 @router.get("/remotes/{remote_id}/codes")

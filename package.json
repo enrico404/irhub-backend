@@ -3,6 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "scripts": {
-    "dev": "uv run python scripts/task.py dev"
+    "dev": "uv run python scripts/task.py dev",
+    "deploy": "node scripts/deploy.mjs"
   }
 }

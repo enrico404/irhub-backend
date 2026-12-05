@@ -17,7 +17,7 @@ from app.domain.errors import (
     SensorNotFound,
     ValidationError,
 )
-from app.domain.records import Code, Device, Remote
+from app.domain.records import Code, Device, FollowMeProfile, Remote
 from app.ir.frames import IrFrameError, decode_pulses, frame_from_hex, frame_to_hex
 from app.runtime import EventHub
 from app.services.codecs import is_midea_active_frame
@@ -54,6 +54,12 @@ class ImportedCode:
     name: str
     frame_hex: str
     label: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ClonedRemote:
+    remote: Remote
+    follow_profile_id: str | None
 
 
 class RemoteService:
@@ -123,6 +129,38 @@ class RemoteService:
     def delete_remote(self, remote_id: str) -> None:
         self._require_remote(remote_id)
         self._database.delete_remote(remote_id)
+
+    def clone_remote(
+        self,
+        remote_id: str,
+        *,
+        name: str,
+        device_id: str,
+        sensor_id: str,
+    ) -> ClonedRemote:
+        """Copy one climate onto another Broadlink, including a Follow Me profile left off."""
+        source = self._require_remote(remote_id)
+        self._require_device(device_id)
+        if self._database.get_sensor(sensor_id) is None:
+            raise SensorNotFound()
+        cloned = Remote(
+            id=uuid4().hex,
+            device_id=device_id,
+            name=name,
+            icon=source.icon,
+            sort_order=len(self._database.list_remotes(device_id)),
+            sensor_id=sensor_id,
+            target_c=source.target_c,
+            fan_level=source.fan_level,
+        )
+        profile = self._profile_for_remote(source)
+        if profile is not None and self._database.get_codec(profile.codec_id) is None:
+            raise ValidationError("errors.codec.missing", "The codec does not exist")
+        codes = self._database.list_codes(source.id)
+        self._database.add_remote(cloned)
+        copied = {code.id: self._copy_code(cloned.id, code).id for code in codes}
+        follow_id = None if profile is None else self._copy_profile(profile, cloned, copied)
+        return ClonedRemote(remote=cloned, follow_profile_id=follow_id)
 
     def list_codes(self, remote_id: str) -> list[Code]:
         self._require_remote(remote_id)
@@ -361,6 +399,68 @@ class RemoteService:
         finally:
             self._gate.release(device.mac)
 
+    def _profile_for_remote(self, remote: Remote) -> FollowMeProfile | None:
+        """The Follow Me profile that tracks this climate's sensor on its Broadlink."""
+        if remote.sensor_id is None:
+            return None
+        matches = [
+            profile
+            for profile in self._database.list_profiles()
+            if profile.device_id == remote.device_id and profile.sensor_id == remote.sensor_id
+        ]
+        if not matches:
+            return None
+        enabled = [profile for profile in matches if profile.enabled]
+        if enabled:
+            return enabled[0]
+        code_ids = {code.id for code in self._database.list_codes(remote.id)}
+        linked = [
+            profile
+            for profile in matches
+            if profile.activation_code_id in code_ids or profile.fallback_code_id in code_ids
+        ]
+        return linked[0] if linked else matches[0]
+
+    def _copy_code(self, remote_id: str, source: Code) -> Code:
+        frame = _packet(source.frame_hex)
+        code = Code(
+            id=uuid4().hex,
+            remote_id=remote_id,
+            name=source.name,
+            frame_hex=frame_to_hex(frame),
+            pulses_us=tuple(decode_pulses(frame)),
+            label=source.label,
+            created_at=source.created_at,
+        )
+        self._database.add_code(code)
+        return code
+
+    def _copy_profile(
+        self,
+        profile: FollowMeProfile,
+        remote: Remote,
+        codes: dict[str, str],
+    ) -> str:
+        follow_id = uuid4().hex
+        self._database.add_profile(
+            FollowMeProfile(
+                id=follow_id,
+                name=f"Segui {remote.name}",
+                device_id=remote.device_id,
+                sensor_id=remote.sensor_id or profile.sensor_id,
+                codec_id=profile.codec_id,
+                interval_seconds=profile.interval_seconds,
+                stale_after_seconds=profile.stale_after_seconds,
+                temp_min_c=profile.temp_min_c,
+                temp_max_c=profile.temp_max_c,
+                activation_code_id=_mapped_code(profile.activation_code_id, codes),
+                mode=profile.mode,
+                enabled=False,
+                fallback_code_id=_mapped_code(profile.fallback_code_id, codes),
+            )
+        )
+        return follow_id
+
     def _store_code(self, remote_id: str, *, name: str, frame: bytes, label: str | None) -> Code:
         code = Code(
             id=uuid4().hex,
@@ -395,6 +495,12 @@ class RemoteService:
     def _emit(self, event: dict[str, Any]) -> None:
         if self._events is not None:
             self._events.publish(event)
+
+
+def _mapped_code(code_id: str | None, codes: dict[str, str]) -> str | None:
+    if code_id is None:
+        return None
+    return codes.get(code_id)
 
 
 def _packet(frame_hex: str) -> bytes:
