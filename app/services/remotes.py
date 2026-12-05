@@ -352,12 +352,51 @@ class RemoteService:
     def _is_fan_button(code: Code) -> bool:
         return code.name.strip().lower().startswith("fan-")
 
-    def send_raw(self, device_id: str, frame_hex: str) -> None:
+    def send_raw(
+        self,
+        device_id: str,
+        frame_hex: str,
+        *,
+        remote_id: str | None = None,
+        name: str | None = None,
+    ) -> None:
         device = self._require_device(device_id)
+        remote = self._remote_on_device(remote_id, device.id) if remote_id else None
         packet = _packet(frame_hex)
-        self._send(device, packet)
+        label = name.strip() if isinstance(name, str) and name.strip() else "segnale"
+        try:
+            self._send(device, packet)
+        except Exception:
+            self._emit(self._send_event("send.failed", device.id, remote, label, failed=True))
+            raise
+        self._emit(self._send_event("send.ok", device.id, remote, label, failed=False))
         # A raw frame carries no button name, so it can never be a power on:
         # the display arrows and the temperature steps must not re-arm Follow Me.
+
+    def _remote_on_device(self, remote_id: str, device_id: str) -> Remote:
+        remote = self._require_remote(remote_id)
+        if remote.device_id != device_id:
+            raise ValidationError(
+                "errors.remote.device",
+                "The remote does not belong to this device",
+            )
+        return remote
+
+    @staticmethod
+    def _send_event(
+        kind: str,
+        device_id: str,
+        remote: Remote | None,
+        name: str,
+        *,
+        failed: bool,
+    ) -> dict[str, Any]:
+        event: dict[str, Any] = {"type": kind, "device_id": device_id, "name": name}
+        if remote is not None:
+            event["remote_id"] = remote.id
+        if failed:
+            event["level"] = "ERROR"
+        return event
 
     def _notify_power(self, device_id: str) -> None:
         if self._on_power is None:

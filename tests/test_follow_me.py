@@ -9,6 +9,7 @@ from app.domain.records import Code, Codec, Device, Reading, Remote, Sensor
 from app.domain.settings import settings_from_mapping
 from app.ir.frames import decode_pulses, encode_pulses, frame_to_hex
 from app.main import create_app
+from app.runtime import EventHub
 from app.services.codecs import (
     LookupTableCodec,
     MideaFollowMeCodec,
@@ -459,6 +460,80 @@ def test_only_one_profile_can_be_active_on_a_device() -> None:
     assert enabled.enabled is True
     with pytest.raises(ValidationError):
         engine.set_enabled("missing", True)
+    database.close()
+
+
+def test_two_climates_follow_their_own_sensors() -> None:
+    """Sala and camera each keep their sensor, their Broadlink, and their own log line."""
+    database, warm, cool = _seed()
+    database.add_device(_device("camera-device", "aa:bb:cc:dd:ee:03"))
+    database.add_sensor(
+        Sensor(id="camera", name="Sensore camera", adapter_type="manual", config={})
+    )
+    database.add_remote(
+        Remote(
+            id="sala",
+            device_id="room-device",
+            name="Condizionatore sala",
+            icon="climate",
+            sort_order=1,
+            sensor_id="room",
+            fan_level="2",
+        )
+    )
+    database.add_remote(
+        Remote(
+            id="camera-ac",
+            device_id="camera-device",
+            name="Condizionatore camera",
+            icon="climate",
+            sort_order=0,
+            sensor_id="camera",
+            fan_level="3",
+        )
+    )
+    _reading(database, 21, NOW, "room")
+    _reading(database, 23, NOW, "camera")
+    hub = EventHub()
+    queue = hub.subscribe()
+    sender = Sender()
+    engine = FollowMeEngine(database=database, send=sender.send, clock=FrozenClock(), events=hub)
+    codec = engine.add_codec(
+        name="Tabella",
+        type="lookup_table",
+        config={
+            "rows": [
+                {"temperature_c": 21, "frame_hex": frame_to_hex(warm)},
+                {"temperature_c": 23, "frame_hex": frame_to_hex(cool)},
+            ]
+        },
+    )
+    engine.add_profile(
+        name="Segui sala",
+        device_id="room-device",
+        sensor_id="room",
+        codec_id=codec.id,
+        mode="live",
+        enabled=True,
+    )
+    engine.add_profile(
+        name="Segui camera",
+        device_id="camera-device",
+        sensor_id="camera",
+        codec_id=codec.id,
+        mode="live",
+        enabled=True,
+    )
+
+    statuses = engine.tick(NOW)
+
+    assert [item.state for item in statuses] == ["running", "running"]
+    assert sender.sent == [("camera-device", cool), ("room-device", warm)]
+    noted = [queue.get_nowait(), queue.get_nowait()]
+    assert {(item["type"], item["remote_id"], item["sensor_id"]) for item in noted} == {
+        ("follow.sent", "sala", "room"),
+        ("follow.sent", "camera-ac", "camera"),
+    }
     database.close()
 
 

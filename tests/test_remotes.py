@@ -826,3 +826,20 @@ async def test_the_clone_endpoint_copies_the_climate(
         json={"name": "Copia", "device_id": device_id, "sensor_id": "missing"},
     )
     assert missing.status_code == 404
+
+
+def test_a_temperature_arrow_names_the_climate_in_the_log() -> None:
+    hub = EventHub()
+    queue = hub.subscribe()
+    database, driver, service, device_id, remote_id = _world(hub)
+    packet = _packet()
+
+    service.send_raw(device_id, frame_to_hex(packet), remote_id=remote_id, name="clima 24")
+
+    sent = queue.get_nowait()
+    assert sent["type"] == "send.ok"
+    assert sent["device_id"] == device_id
+    assert sent["remote_id"] == remote_id
+    assert sent["name"] == "clima 24"
+    assert driver.sent == [(RM4.mac, packet)]
+    database.close()

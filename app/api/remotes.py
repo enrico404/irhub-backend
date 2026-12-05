@@ -71,6 +71,8 @@ class ImportRequest(BaseModel):
 
 class RawSendRequest(BaseModel):
     frame_hex: str
+    remote_id: str | None = None
+    name: str | None = None
 
 
 def _service(request: Request) -> RemoteService:
@@ -197,4 +199,9 @@ def delete_code(code_id: str, request: Request) -> None:
 
 @router.post("/devices/{device_id}/send", status_code=status.HTTP_204_NO_CONTENT)
 def send_raw(device_id: str, body: RawSendRequest, request: Request) -> None:
-    _service(request).send_raw(device_id, body.frame_hex)
+    _service(request).send_raw(
+        device_id,
+        body.frame_hex,
+        remote_id=body.remote_id,
+        name=body.name,
+    )

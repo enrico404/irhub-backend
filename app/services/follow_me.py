@@ -300,15 +300,26 @@ class FollowMeEngine:
     def _note(self, profile: FollowMeProfile, kind: str, **data: Any) -> None:
         if self._events is None:
             return
-        self._events.publish(
-            {
-                "type": kind,
-                "device_id": profile.device_id,
-                "profile_id": profile.id,
-                "sensor_id": profile.sensor_id,
-                **data,
-            }
-        )
+        event: dict[str, Any] = {
+            "type": kind,
+            "device_id": profile.device_id,
+            "profile_id": profile.id,
+            "sensor_id": profile.sensor_id,
+            **data,
+        }
+        remote_id = self._climate_remote_id(profile)
+        if remote_id is not None:
+            event["remote_id"] = remote_id
+        self._events.publish(event)
+
+    def _climate_remote_id(self, profile: FollowMeProfile) -> str | None:
+        """The climate command this Follow Me profile is driving, when one is linked."""
+        matches = [
+            remote
+            for remote in self._database.list_remotes(profile.device_id)
+            if remote.sensor_id == profile.sensor_id
+        ]
+        return matches[0].id if matches else None
 
     def _ensure_only_profile(self, profile: FollowMeProfile) -> None:
         for other in self._database.list_profiles():
