@@ -65,6 +65,23 @@ def _service(
     return database, client, service
 
 
+def test_a_sensor_can_be_renamed() -> None:
+    database, _client, service = _service()
+    sensor = service.add_sensor(name="Stanza", adapter_type="manual")
+
+    renamed = service.update_sensor(sensor.id, name="  Camera  ")
+
+    assert renamed.name == "Camera"
+    assert renamed.adapter_type == "manual"
+    assert service.list_sensors()[0].name == "Camera"
+    with pytest.raises(ValidationError) as empty:
+        service.update_sensor(sensor.id, name="   ")
+    assert empty.value.translation_key == "errors.sensor.name"
+    with pytest.raises(SensorNotFound):
+        service.update_sensor("missing", name="Nessuno")
+    database.close()
+
+
 def test_push_and_manual_readings_are_kept_for_one_day() -> None:
     now = datetime(2026, 12, 2, 8, 0, tzinfo=UTC)
     clock = FrozenClock(now - timedelta(days=31))
@@ -309,6 +326,7 @@ async def test_sensor_push_over_http(api_client: httpx.AsyncClient) -> None:
     )
     assert created.status_code == 201
     sensor_id = created.json()["id"]
+    assert created.json()["temperature_c"] is None
 
     stored = await api_client.post(
         f"/api/sensors/{sensor_id}/readings",
@@ -320,6 +338,10 @@ async def test_sensor_push_over_http(api_client: httpx.AsyncClient) -> None:
     assert listed.status_code == 200
     assert listed.json()[0]["temperature_c"] == 21.5
 
+    sensors = await api_client.get("/api/sensors")
+    saved = next(item for item in sensors.json() if item["id"] == sensor_id)
+    assert saved["temperature_c"] == 21.5
+
     ble = await api_client.post("/api/sensors", json={"name": "BLE", "adapter_type": "ble"})
     refused = await api_client.post(
         f"/api/sensors/{ble.json()['id']}/readings",
@@ -327,6 +349,30 @@ async def test_sensor_push_over_http(api_client: httpx.AsyncClient) -> None:
     )
     assert refused.status_code == 501
     assert refused.json()["translation_key"] == "errors.sensor.ble"
+
+
+@pytest.mark.asyncio
+async def test_sensor_rename_over_http(api_client: httpx.AsyncClient) -> None:
+    created = await api_client.post(
+        "/api/sensors",
+        json={"name": "Stanza", "adapter_type": "manual"},
+    )
+    sensor_id = created.json()["id"]
+
+    renamed = await api_client.patch(f"/api/sensors/{sensor_id}", json={"name": "Camera"})
+    assert renamed.status_code == 200
+    assert renamed.json()["name"] == "Camera"
+    assert renamed.json()["adapter_type"] == "manual"
+
+    listed = await api_client.get("/api/sensors")
+    assert listed.json()[0]["name"] == "Camera"
+
+    blank = await api_client.patch(f"/api/sensors/{sensor_id}", json={"name": "  "})
+    assert blank.status_code == 422
+    assert blank.json()["translation_key"] == "errors.sensor.name"
+
+    missing = await api_client.patch("/api/sensors/missing", json={"name": "Nessuno"})
+    assert missing.status_code == 404
 
 
 class FakeTapo:

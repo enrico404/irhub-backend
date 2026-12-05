@@ -348,6 +348,12 @@ class Database:
     def list_sensors(self) -> list[Sensor]:
         return [_sensor(row) for row in self._all("SELECT * FROM sensors ORDER BY name, id")]
 
+    def update_sensor(self, sensor: Sensor) -> None:
+        self._execute(
+            "UPDATE sensors SET name = ?, adapter_type = ?, config = ? WHERE id = ?",
+            (sensor.name, sensor.adapter_type, _dump(sensor.config), sensor.id),
+        )
+
     def delete_sensor(self, sensor_id: str) -> None:
         self._execute("DELETE FROM sensors WHERE id = ?", (sensor_id,))
 
@@ -401,8 +407,8 @@ class Database:
             """
             INSERT INTO follow_me_profiles (
                 id, name, device_id, sensor_id, codec_id, interval_seconds, stale_after_seconds,
-                temp_min, temp_max, activation_code_id, mode, enabled, fallback_code_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                temp_min, temp_max, activation_code_id, mode, enabled, fallback_code_id, remote_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 profile.id,
@@ -418,6 +424,7 @@ class Database:
                 profile.mode,
                 int(profile.enabled),
                 profile.fallback_code_id,
+                profile.remote_id,
             ),
         )
 
@@ -428,6 +435,22 @@ class Database:
         self._execute(
             "UPDATE follow_me_profiles SET enabled = ? WHERE id = ?",
             (int(enabled), profile_id),
+        )
+
+    def update_profile_sensor(
+        self,
+        profile_id: str,
+        sensor_id: str,
+        *,
+        remote_id: str | None = None,
+    ) -> None:
+        self._execute(
+            """
+            UPDATE follow_me_profiles
+            SET sensor_id = ?, remote_id = COALESCE(?, remote_id)
+            WHERE id = ?
+            """,
+            (sensor_id, remote_id, profile_id),
         )
 
     def get_slot(self, routine_id: str, trigger_id: str, local_date: str) -> str | None:
@@ -514,6 +537,15 @@ class Database:
                 (category, limit),
             )
         return [_event(row) for row in rows]
+
+    def delete_events_before(self, before: datetime) -> int:
+        with self._lock:
+            cursor = self._connection.execute(
+                "DELETE FROM event_log WHERE logged_at < ?",
+                (_iso(before),),
+            )
+            self._connection.commit()
+            return int(cursor.rowcount)
 
     def _execute(self, sql: str, params: tuple[object, ...]) -> None:
         with self._lock:
@@ -664,6 +696,7 @@ def _profile(row: sqlite3.Row) -> FollowMeProfile:
         mode=row["mode"],
         enabled=bool(row["enabled"]),
         fallback_code_id=row["fallback_code_id"],
+        remote_id=row["remote_id"],
     )
 
 

@@ -51,10 +51,11 @@ async def monitor_devices(
     devices: Any,
     sensors: Any,
     follow_me: Any,
+    event_log: Any,
     interval: float,
     stop: asyncio.Event,
 ) -> None:
-    """Ping devices, drop old readings, and advance Follow Me."""
+    """Ping devices, drop old readings and logs, and advance Follow Me."""
     while True:
         try:
             await asyncio.wait_for(stop.wait(), timeout=interval)
@@ -69,6 +70,10 @@ async def monitor_devices(
             await asyncio.to_thread(sensors.purge)
         except Exception:
             logger.exception("Sensor retention purge failed")
+        try:
+            await asyncio.to_thread(event_log.purge)
+        except Exception:
+            logger.exception("Event log retention purge failed")
         try:
             await asyncio.to_thread(sensors.poll_saved)
         except Exception:

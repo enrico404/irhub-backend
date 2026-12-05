@@ -18,11 +18,16 @@ class SensorRequest(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict)
 
 
+class UpdateSensorRequest(BaseModel):
+    name: str
+
+
 class SensorResponse(BaseModel):
     id: str
     name: str
     adapter_type: str
     config: dict[str, Any]
+    temperature_c: float | None = None
 
 
 class ReadingRequest(BaseModel):
@@ -54,12 +59,14 @@ def _public_config(config: dict[str, Any]) -> dict[str, Any]:
     return visible
 
 
-def _sensor(sensor: Sensor) -> SensorResponse:
+def _sensor(request: Request, sensor: Sensor) -> SensorResponse:
+    reading = _service(request).latest_reading(sensor.id)
     return SensorResponse(
         id=sensor.id,
         name=sensor.name,
         adapter_type=sensor.adapter_type,
         config=_public_config(dict(sensor.config)),
+        temperature_c=None if reading is None else reading.temperature_c,
     )
 
 
@@ -155,7 +162,7 @@ def discover_tapo(body: TapoDiscoverRequest, request: Request) -> list[TapoChild
 
 @router.get("")
 def list_sensors(request: Request) -> list[SensorResponse]:
-    return [_sensor(item) for item in _service(request).list_sensors()]
+    return [_sensor(request, item) for item in _service(request).list_sensors()]
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -165,7 +172,13 @@ def create_sensor(body: SensorRequest, request: Request) -> SensorResponse:
         adapter_type=body.adapter_type,
         config=body.config,
     )
-    return _sensor(sensor)
+    return _sensor(request, sensor)
+
+
+@router.patch("/{sensor_id}")
+def update_sensor(sensor_id: str, body: UpdateSensorRequest, request: Request) -> SensorResponse:
+    sensor = _service(request).update_sensor(sensor_id, name=body.name)
+    return _sensor(request, sensor)
 
 
 @router.delete("/{sensor_id}", status_code=status.HTTP_204_NO_CONTENT)

@@ -34,6 +34,7 @@ class ProfileBody(BaseModel):
     mode: FollowMeMode = "dry_run"
     enabled: bool = False
     fallback_code_id: str | None = None
+    remote_id: str | None = None
 
 
 class ProfileResponse(BaseModel):
@@ -50,6 +51,7 @@ class ProfileResponse(BaseModel):
     mode: str
     enabled: bool
     fallback_code_id: str | None
+    remote_id: str | None = None
 
 
 class StatusResponse(BaseModel):
@@ -112,6 +114,7 @@ def create_profile(body: ProfileBody, request: Request) -> ProfileResponse:
         mode=body.mode,
         enabled=body.enabled,
         fallback_code_id=body.fallback_code_id,
+        remote_id=body.remote_id,
     )
     return _profile(profile)
 
@@ -170,6 +173,7 @@ def _profile(profile: FollowMeProfile) -> ProfileResponse:
         mode=profile.mode,
         enabled=profile.enabled,
         fallback_code_id=profile.fallback_code_id,
+        remote_id=profile.remote_id,
     )
 
 

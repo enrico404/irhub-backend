@@ -385,6 +385,7 @@ class FollowMeProfile:
         mode: FollowMeMode,
         enabled: bool,
         fallback_code_id: str | None = None,
+        remote_id: str | None = None,
     ) -> None:
         self.id = _identifier(id)
         self.name = _name(name, key="errors.follow_me.name")
@@ -417,6 +418,7 @@ class FollowMeProfile:
             raise _fail("errors.follow_me.enabled", "Enabled must be true or false")
         self.enabled = enabled
         self.fallback_code_id = None if fallback_code_id is None else _identifier(fallback_code_id)
+        self.remote_id = None if remote_id is None else _identifier(remote_id)
 
 
 class Event:

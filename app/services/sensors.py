@@ -49,6 +49,9 @@ class SensorService:
     def list_sensors(self) -> list[Sensor]:
         return self._database.list_sensors()
 
+    def latest_reading(self, sensor_id: str) -> Reading | None:
+        return self._database.latest_reading(sensor_id)
+
     def add_sensor(
         self,
         *,
@@ -81,6 +84,17 @@ class SensorService:
         )
         self._database.add_sensor(sensor)
         return sensor
+
+    def update_sensor(self, sensor_id: str, *, name: str) -> Sensor:
+        current = self._require(sensor_id)
+        updated = Sensor(
+            id=current.id,
+            name=name,
+            adapter_type=current.adapter_type,
+            config=current.config,
+        )
+        self._database.update_sensor(updated)
+        return updated
 
     def delete_sensor(self, sensor_id: str) -> None:
         self._require(sensor_id)

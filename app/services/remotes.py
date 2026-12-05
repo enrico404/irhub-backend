@@ -37,6 +37,7 @@ logger = logging.getLogger("irhub.remotes")
 _SETTING_PREFIXES = ("target", "temp", "clima", "fan-", "ifeel")
 _SETTING_NAMES = frozenset({"up", "down", "off", "spento", "swing"})
 _POWER_NAMES = frozenset({"power", "on", "accendi", "accensione"})
+_OFF_NAMES = frozenset({"off", "spento", "spegni", "spegnimento", "power-off", "poweroff"})
 
 
 def _turns_the_ac_on(code: Code, packet: bytes) -> bool:
@@ -47,6 +48,11 @@ def _turns_the_ac_on(code: Code, packet: bytes) -> bool:
     if name in _SETTING_NAMES or name.startswith(_SETTING_PREFIXES):
         return False
     return is_midea_active_frame(packet)
+
+
+def _turns_the_ac_off(code: Code) -> bool:
+    """True for the learned button that switches the air conditioner off."""
+    return code.name.strip().lower() in _OFF_NAMES
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +86,7 @@ class RemoteService:
         self._clock = clock if clock is not None else SystemClock()
         self._events = events
         self._on_power: Callable[[str], None] | None = None
+        self._on_power_off: Callable[[str], None] | None = None
 
     def list_remotes(self, device_id: str) -> list[Remote]:
         self._require_device(device_id)
@@ -128,6 +135,9 @@ class RemoteService:
 
     def delete_remote(self, remote_id: str) -> None:
         self._require_remote(remote_id)
+        for profile in self._database.list_profiles():
+            if profile.remote_id == remote_id:
+                self._database.delete_profile(profile.id)
         self._database.delete_remote(remote_id)
 
     def clone_remote(
@@ -328,8 +338,10 @@ class RemoteService:
             level = midea_fan_level(packet)
             if level is not None:
                 self.update_remote(remote.id, fan_level=level)
-        if self._on_power is not None and _turns_the_ac_on(code, packet):
-            self._notify_power(device.id)
+        if _turns_the_ac_off(code):
+            self._notify_power_off(remote.id)
+        elif self._on_power is not None and _turns_the_ac_on(code, packet):
+            self._notify_power(remote.id)
 
     def _fan_button_frame(self, remote: Remote, packet: bytes) -> bytes:
         """A fan button's frame with the remote's current temperature written in.
@@ -398,19 +410,30 @@ class RemoteService:
             event["level"] = "ERROR"
         return event
 
-    def _notify_power(self, device_id: str) -> None:
+    def _notify_power(self, remote_id: str) -> None:
         if self._on_power is None:
             return
         try:
-            self._on_power(device_id)
+            self._on_power(remote_id)
         except Exception:
             logger.exception("Follow Me reactivation after power failed")
+
+    def _notify_power_off(self, remote_id: str) -> None:
+        if self._on_power_off is None:
+            return
+        try:
+            self._on_power_off(remote_id)
+        except Exception:
+            logger.exception("Follow Me pause after power off failed")
 
     def send_frame(self, device_id: str, frame: bytes) -> None:
         self._send(self._require_device(device_id), frame)
 
     def set_on_power(self, callback: Callable[[str], None]) -> None:
         self._on_power = callback
+
+    def set_on_power_off(self, callback: Callable[[str], None]) -> None:
+        self._on_power_off = callback
 
     def delete_code(self, code_id: str) -> None:
         self._require_code(code_id)
@@ -439,7 +462,13 @@ class RemoteService:
             self._gate.release(device.mac)
 
     def _profile_for_remote(self, remote: Remote) -> FollowMeProfile | None:
-        """The Follow Me profile that tracks this climate's sensor on its Broadlink."""
+        """The Follow Me profile that drives this conditioner."""
+        owned = [
+            profile for profile in self._database.list_profiles() if profile.remote_id == remote.id
+        ]
+        if owned:
+            enabled = [profile for profile in owned if profile.enabled]
+            return enabled[0] if enabled else owned[0]
         if remote.sensor_id is None:
             return None
         matches = [
@@ -496,6 +525,7 @@ class RemoteService:
                 mode=profile.mode,
                 enabled=False,
                 fallback_code_id=_mapped_code(profile.fallback_code_id, codes),
+                remote_id=remote.id,
             )
         )
         return follow_id

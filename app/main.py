@@ -31,6 +31,7 @@ from app.domain.settings import Settings
 from app.runtime import EventHub, monitor_devices, monitor_routines
 from app.services.devices import DeviceService
 from app.services.drivers import create_driver
+from app.services.event_log import EventLog
 from app.services.follow_me import FollowMeEngine
 from app.services.gate import DeviceGate
 from app.services.remotes import RemoteService
@@ -74,6 +75,7 @@ def create_app(
                 app.state.devices,
                 app.state.sensors,
                 app.state.follow_me,
+                app.state.event_log,
                 resolved.status_interval_seconds,
                 stop,
             )
@@ -102,6 +104,7 @@ def create_app(
     app.state.driver = selected
     app.state.database = store
     app.state.events = events
+    app.state.event_log = EventLog(database=store)
     gate = DeviceGate()
     app.state.devices = DeviceService(
         database=store,
@@ -131,7 +134,11 @@ def create_app(
     def activate_profile(profile_id: str) -> None:
         engine.activate(profile_id)
 
-    def on_power(device_id: str) -> None:
+    def on_power(remote_id: str) -> None:
+        remote = store.get_remote(remote_id)
+        if remote is None:
+            return
+        device_id = remote.device_id
         enabled = any(
             profile.device_id == device_id and profile.enabled for profile in engine.list_profiles()
         )
@@ -142,7 +149,7 @@ def create_app(
             with reactivate_lock:
                 reactivate_timers.pop(device_id, None)
             try:
-                engine.power_on(device_id)
+                engine.power_on(device_id, remote_id=remote_id)
             except Exception:
                 logging.getLogger("irhub.follow_me").exception("Follow Me reactivation failed")
 
@@ -155,7 +162,17 @@ def create_app(
             reactivate_timers[device_id] = timer
             timer.start()
 
+    def on_power_off(remote_id: str) -> None:
+        remote = store.get_remote(remote_id)
+        if remote is None:
+            return
+        try:
+            engine.power_off(remote.device_id, remote_id=remote_id)
+        except Exception:
+            logging.getLogger("irhub.follow_me").exception("Follow Me pause after power off failed")
+
     app.state.remotes.set_on_power(on_power)
+    app.state.remotes.set_on_power_off(on_power_off)
     app.state.follow_me = engine
     app.state.scheduler = Scheduler(
         database=store,

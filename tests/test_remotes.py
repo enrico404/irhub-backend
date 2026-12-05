@@ -438,6 +438,87 @@ def test_the_swing_button_does_not_rearm_follow_me() -> None:
     database.close()
 
 
+def test_the_off_button_pauses_follow_me_until_power_on() -> None:
+    """Spegnimento from a routine or the climate pad must not keep sending Follow Me."""
+    database, driver, service, _device_id, remote_id = _world()
+    paused: list[str] = []
+    rearmed: list[str] = []
+    service.set_on_power(rearmed.append)
+    service.set_on_power_off(paused.append)
+    frame = frame_to_hex(_midea(22))
+    imported = service.import_codes(
+        remote_id,
+        [
+            ImportedCode(name="off", frame_hex=frame),
+            ImportedCode(name="power", frame_hex=frame),
+        ],
+    )
+
+    service.send_code(imported[0].id)
+    service.send_code_by_name(remote_id, "off")
+    assert paused == [remote_id, remote_id]
+    assert rearmed == []
+
+    service.send_code_by_name(remote_id, "power")
+    assert rearmed == [remote_id]
+    assert len(driver.sent) == 3
+    database.close()
+
+
+def test_deleting_a_climate_removes_its_follow_me_only() -> None:
+    database, _driver, service, device_id, camera_id = _world()
+    database.add_sensor(Sensor(id="sala", name="Sala", adapter_type="manual", config={}))
+    sala = service.add_remote(device_id, name="Sala", icon="climate")
+    service.update_remote(sala.id, sensor_id="sala")
+    database.add_codec(
+        Codec(id="codec-1", name="Midea", type="protocol", config={"protocol": "midea_follow_me"})
+    )
+    database.add_profile(
+        FollowMeProfile(
+            id="follow-camera",
+            name="Segui Camera",
+            device_id=device_id,
+            sensor_id="room",
+            codec_id="codec-1",
+            interval_seconds=180,
+            stale_after_seconds=900,
+            temp_min_c=-10,
+            temp_max_c=50,
+            activation_code_id=None,
+            mode="live",
+            enabled=True,
+            fallback_code_id=None,
+            remote_id=camera_id,
+        )
+    )
+    database.add_profile(
+        FollowMeProfile(
+            id="follow-sala",
+            name="Segui Sala",
+            device_id=device_id,
+            sensor_id="sala",
+            codec_id="codec-1",
+            interval_seconds=180,
+            stale_after_seconds=900,
+            temp_min_c=-10,
+            temp_max_c=50,
+            activation_code_id=None,
+            mode="live",
+            enabled=False,
+            fallback_code_id=None,
+            remote_id=sala.id,
+        )
+    )
+
+    service.delete_remote(camera_id)
+
+    assert database.get_remote(camera_id) is None
+    assert database.get_profile("follow-camera") is None
+    assert database.get_profile("follow-sala") is not None
+    assert database.get_profile("follow-sala").remote_id == sala.id
+    database.close()
+
+
 def test_the_power_button_still_rearms_follow_me() -> None:
     database, driver, service, _device_id, remote_id = _world()
     rearmed: list[str] = []

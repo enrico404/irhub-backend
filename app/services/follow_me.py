@@ -9,10 +9,11 @@ from app.domain.clock import Clock
 from app.domain.errors import (
     DeviceNotFound,
     FollowMeConflict,
+    RemoteNotFound,
     SensorNotFound,
     ValidationError,
 )
-from app.domain.records import Codec, CodecType, FollowMeMode, FollowMeProfile
+from app.domain.records import Codec, CodecType, FollowMeMode, FollowMeProfile, Remote
 from app.ir.frames import frame_from_hex
 from app.runtime import EventHub
 from app.services.codecs import (
@@ -50,6 +51,7 @@ class _Runtime:
     reported_c: float | None = None
     sent_at: datetime | None = None
     activated_at: datetime | None = None
+    quiet: bool = False
 
 
 class FollowMeEngine:
@@ -91,9 +93,16 @@ class FollowMeEngine:
         mode: FollowMeMode = "dry_run",
         enabled: bool = False,
         fallback_code_id: str | None = None,
+        remote_id: str | None = None,
     ) -> FollowMeProfile:
         if self._database.get_device(device_id) is None:
             raise DeviceNotFound()
+        if remote_id is not None:
+            remote = self._database.get_remote(remote_id)
+            if remote is None or remote.device_id != device_id:
+                raise RemoteNotFound()
+            if remote.sensor_id is not None:
+                sensor_id = remote.sensor_id
         if self._database.get_sensor(sensor_id) is None:
             raise SensorNotFound()
         if self._database.get_codec(codec_id) is None:
@@ -112,6 +121,7 @@ class FollowMeEngine:
             mode=mode,
             enabled=False,
             fallback_code_id=fallback_code_id,
+            remote_id=remote_id,
         )
         if enabled:
             self._ensure_only_profile(profile)
@@ -137,12 +147,14 @@ class FollowMeEngine:
         if enabled:
             runtime.state = "running"
             runtime.detail = None
+            runtime.quiet = False
         else:
             runtime.state = "disabled"
             runtime.activation_sent = False
             runtime.fallback_sent = False
             runtime.last_temperature_at = None
             runtime.detail = None
+            runtime.quiet = False
         updated = self._require(profile.id)
         return updated
 
@@ -151,16 +163,44 @@ class FollowMeEngine:
         if not profile.enabled:
             raise ValidationError("errors.follow_me.disabled", "Follow Me is off")
         runtime = self._runtime.setdefault(profile.id, _Runtime())
+        runtime.quiet = False
         runtime.activation_sent = False
         runtime.last_temperature_at = None
         self._advance(profile, runtime, self._clock.now() if now is None else now)
         return self._status(profile.id, runtime)
 
-    def power_on(self, device_id: str, now: datetime | None = None) -> None:
+    def power_on(
+        self,
+        device_id: str,
+        now: datetime | None = None,
+        *,
+        remote_id: str | None = None,
+    ) -> None:
         moment = self._clock.now() if now is None else now
         for profile in self._database.list_profiles():
-            if profile.device_id == device_id and profile.enabled:
-                self.activate(profile.id, moment)
+            if profile.device_id != device_id or not profile.enabled:
+                continue
+            if remote_id is not None and not self._drives(profile, remote_id):
+                continue
+            self.activate(profile.id, moment)
+
+    def power_off(self, device_id: str, *, remote_id: str | None = None) -> None:
+        """Stop silent updates after this air conditioner is switched off.
+
+        The profile stays armed. The next power-on sends the activation again.
+        Another remote on the same Broadlink does not pause this one.
+        """
+        for profile in self._database.list_profiles():
+            if profile.device_id != device_id or not profile.enabled:
+                continue
+            if remote_id is not None and not self._drives(profile, remote_id):
+                continue
+            runtime = self._runtime.setdefault(profile.id, _Runtime())
+            if runtime.quiet:
+                continue
+            runtime.quiet = True
+            runtime.detail = "quiet"
+            self._note(profile, "follow.quiet")
 
     def status(self) -> list[FollowMeStatus]:
         live = {item.id for item in self._database.list_profiles()}
@@ -182,6 +222,9 @@ class FollowMeEngine:
             runtime.state = "disabled"
             runtime.detail = None
             return self._status(profile.id, runtime)
+        if runtime.quiet:
+            runtime.detail = "quiet"
+            return self._status(profile.id, runtime)
         try:
             self._advance(profile, runtime, now)
         except Exception as exc:
@@ -190,6 +233,12 @@ class FollowMeEngine:
         return self._status(profile.id, runtime)
 
     def _advance(self, profile: FollowMeProfile, runtime: _Runtime, now: datetime) -> None:
+        remote = self._conditioner(profile)
+        if profile.remote_id is not None and remote is not None and remote.sensor_id is None:
+            self._mark(profile, runtime, "degraded", "stale")
+            return
+        if remote is not None and remote.sensor_id is not None:
+            profile = self._follow_linked_sensor(profile, runtime, remote)
         codec = codec_for(_require_codec(self._database, profile.codec_id))
         if profile.activation_code_id and not runtime.activation_sent:
             if self._emit(profile, _code_frame(self._database, profile.activation_code_id), now):
@@ -312,8 +361,62 @@ class FollowMeEngine:
             event["remote_id"] = remote_id
         self._events.publish(event)
 
+    def _follow_linked_sensor(
+        self,
+        profile: FollowMeProfile,
+        runtime: _Runtime,
+        remote: Remote | None,
+    ) -> FollowMeProfile:
+        """Send the temperature of the sensor attached to this conditioner.
+
+        Segui remembers which climate it drives. The silent frame then follows
+        that climate's sensor, including after the climate is renamed or the
+        sensor is swapped.
+        """
+        if remote is None or remote.sensor_id is None:
+            return profile
+        if profile.remote_id == remote.id and profile.sensor_id == remote.sensor_id:
+            return profile
+        self._database.update_profile_sensor(profile.id, remote.sensor_id, remote_id=remote.id)
+        if profile.sensor_id != remote.sensor_id:
+            runtime.last_temperature_at = None
+        return self._require(profile.id)
+
+    def _conditioner(self, profile: FollowMeProfile) -> Remote | None:
+        if profile.remote_id is not None:
+            saved = self._database.get_remote(profile.remote_id)
+            if saved is not None and saved.device_id == profile.device_id:
+                return saved
+        return self._infer_conditioner(profile)
+
+    def _drives(self, profile: FollowMeProfile, remote_id: str) -> bool:
+        remote = self._conditioner(profile)
+        return remote is not None and remote.id == remote_id
+
+    def _infer_conditioner(self, profile: FollowMeProfile) -> Remote | None:
+        remotes = self._database.list_remotes(profile.device_id)
+        for code_id in (profile.activation_code_id, profile.fallback_code_id):
+            if code_id is None:
+                continue
+            code = self._database.get_code(code_id)
+            if code is None:
+                continue
+            owner = next((remote for remote in remotes if remote.id == code.remote_id), None)
+            if owner is not None:
+                return owner
+        named = [remote for remote in remotes if profile.name == f"Segui {remote.name}"]
+        if len(named) == 1:
+            return named[0]
+        if len(remotes) == 1 and remotes[0].sensor_id is not None:
+            return remotes[0]
+        return None
+
     def _climate_remote_id(self, profile: FollowMeProfile) -> str | None:
         """The climate command this Follow Me profile is driving, when one is linked."""
+        if profile.remote_id is not None:
+            saved = self._database.get_remote(profile.remote_id)
+            if saved is not None and saved.device_id == profile.device_id:
+                return saved.id
         matches = [
             remote
             for remote in self._database.list_remotes(profile.device_id)
@@ -348,7 +451,7 @@ class FollowMeEngine:
 
 
 def _health(runtime: _Runtime) -> FollowMeHealth:
-    if runtime.state == "disabled":
+    if runtime.quiet or runtime.state == "disabled":
         return "off"
     if runtime.state in {"error", "degraded"}:
         return "problem"

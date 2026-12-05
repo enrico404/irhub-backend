@@ -537,6 +537,329 @@ def test_two_climates_follow_their_own_sensors() -> None:
     database.close()
 
 
+def test_a_reassociated_sensor_drives_the_silent_frame() -> None:
+    """The silent frame follows the sensor now linked to the air conditioner.
+
+    Swapping the physical sensors and pointing the climate at the other one
+    leaves the old sensor on the Follow Me profile. The next silent signal
+    must carry the temperature of the sensor the climate uses now.
+    """
+    database, warm, cool = _seed()
+    database.add_sensor(
+        Sensor(id="camera", name="Sensore camera", adapter_type="manual", config={})
+    )
+    current = database.get_remote("remote")
+    assert current is not None
+    database.update_remote(
+        Remote(
+            id=current.id,
+            device_id=current.device_id,
+            name="Condizionatore camera",
+            icon="climate",
+            sort_order=current.sort_order,
+            sensor_id="camera",
+            target_c=current.target_c,
+            fan_level=current.fan_level,
+        )
+    )
+    _reading(database, 21, NOW, "room")
+    _reading(database, 18, NOW, "camera")
+    hub = EventHub()
+    queue = hub.subscribe()
+    sender = Sender()
+    engine = FollowMeEngine(database=database, send=sender.send, clock=FrozenClock(), events=hub)
+    codec = engine.add_codec(
+        name="Tabella",
+        type="lookup_table",
+        config={
+            "rows": [
+                {"temperature_c": 21, "frame_hex": frame_to_hex(warm)},
+                {"temperature_c": 18, "frame_hex": frame_to_hex(cool)},
+            ]
+        },
+    )
+    engine.add_profile(
+        name="Segui camera",
+        device_id="room-device",
+        sensor_id="room",
+        codec_id=codec.id,
+        mode="live",
+        enabled=True,
+    )
+
+    engine.tick(NOW)
+
+    assert sender.sent == [("room-device", cool)]
+    noted = queue.get_nowait()
+    assert noted["type"] == "follow.sent"
+    assert noted["sensor_id"] == "camera"
+    assert noted["remote_id"] == "remote"
+    assert database.get_profile(noted["profile_id"]).sensor_id == "camera"
+    database.close()
+
+
+def test_swapped_sensors_on_one_broadlink_follow_each_climate_name() -> None:
+    """Two climates on one Broadlink keep the sensor each one is linked to now.
+
+    After the sensors are exchanged, each Follow Me profile still names the
+    climate it was created for and still stores the other sensor. The silent
+    signal has to follow the link, not that stored sensor.
+    """
+    database, warm, cool = _seed()
+    database.add_sensor(
+        Sensor(id="camera", name="Sensore camera", adapter_type="manual", config={})
+    )
+    database.add_sensor(Sensor(id="sala", name="Sensore sala", adapter_type="manual", config={}))
+    current = database.get_remote("remote")
+    assert current is not None
+    database.update_remote(
+        Remote(
+            id=current.id,
+            device_id=current.device_id,
+            name="Condizionatore camera",
+            icon="climate",
+            sort_order=0,
+            sensor_id="camera",
+            target_c=current.target_c,
+            fan_level=current.fan_level,
+        )
+    )
+    database.add_remote(
+        Remote(
+            id="sala-ac",
+            device_id="room-device",
+            name="Condizionatore sala",
+            icon="climate",
+            sort_order=1,
+            sensor_id="sala",
+        )
+    )
+    _reading(database, 21, NOW, "sala")
+    _reading(database, 18, NOW, "camera")
+    sender = Sender()
+    engine = FollowMeEngine(database=database, send=sender.send, clock=FrozenClock())
+    codec = engine.add_codec(
+        name="Tabella",
+        type="lookup_table",
+        config={
+            "rows": [
+                {"temperature_c": 21, "frame_hex": frame_to_hex(warm)},
+                {"temperature_c": 18, "frame_hex": frame_to_hex(cool)},
+            ]
+        },
+    )
+    engine.add_profile(
+        name="Segui Condizionatore camera",
+        device_id="room-device",
+        sensor_id="sala",
+        codec_id=codec.id,
+        mode="live",
+        enabled=True,
+    )
+    engine.add_profile(
+        name="Segui Condizionatore sala",
+        device_id="room-device",
+        sensor_id="camera",
+        codec_id=codec.id,
+        mode="live",
+        enabled=False,
+    )
+
+    engine.tick(NOW)
+
+    assert sender.sent == [("room-device", cool)]
+    database.close()
+
+
+def test_segui_follows_the_conditioners_sensor_after_the_climate_is_renamed() -> None:
+    """The silent frame keeps using the sensor attached to that conditioner.
+
+    The first signal can find the climate by its name. Renaming the climate and
+    attaching another sensor must still send that sensor, not the one Segui stored.
+    """
+    database, warm, cool = _seed()
+    studio, studio_hex, _studio_pulses = _packet([400, 400])
+    database.add_sensor(
+        Sensor(id="camera", name="Sensore camera", adapter_type="manual", config={})
+    )
+    database.add_sensor(Sensor(id="sala", name="Sensore sala", adapter_type="manual", config={}))
+    database.add_sensor(
+        Sensor(id="studio", name="Sensore studio", adapter_type="manual", config={})
+    )
+    current = database.get_remote("remote")
+    assert current is not None
+    database.update_remote(
+        Remote(
+            id=current.id,
+            device_id=current.device_id,
+            name="Condizionatore camera",
+            icon="climate",
+            sort_order=0,
+            sensor_id="camera",
+            target_c=current.target_c,
+            fan_level=current.fan_level,
+        )
+    )
+    database.add_remote(
+        Remote(
+            id="sala-ac",
+            device_id="room-device",
+            name="Condizionatore sala",
+            icon="climate",
+            sort_order=1,
+            sensor_id="sala",
+        )
+    )
+    _reading(database, 21, NOW, "sala")
+    _reading(database, 18, NOW, "camera")
+    _reading(database, 16, NOW, "studio")
+    sender = Sender()
+    engine = FollowMeEngine(database=database, send=sender.send, clock=FrozenClock())
+    codec = engine.add_codec(
+        name="Tabella",
+        type="lookup_table",
+        config={
+            "rows": [
+                {"temperature_c": 21, "frame_hex": frame_to_hex(warm)},
+                {"temperature_c": 18, "frame_hex": frame_to_hex(cool)},
+                {"temperature_c": 16, "frame_hex": studio_hex},
+            ]
+        },
+    )
+    profile = engine.add_profile(
+        name="Segui Condizionatore camera",
+        device_id="room-device",
+        sensor_id="sala",
+        codec_id=codec.id,
+        interval_seconds=60,
+        mode="live",
+        enabled=True,
+    )
+    engine.add_profile(
+        name="Segui Condizionatore sala",
+        device_id="room-device",
+        sensor_id="camera",
+        codec_id=codec.id,
+        mode="live",
+        enabled=False,
+    )
+
+    engine.tick(NOW)
+    assert sender.sent == [("room-device", cool)]
+
+    renamed = database.get_remote("remote")
+    assert renamed is not None
+    database.update_remote(
+        Remote(
+            id=renamed.id,
+            device_id=renamed.device_id,
+            name="Camera",
+            icon=renamed.icon,
+            sort_order=renamed.sort_order,
+            sensor_id="studio",
+            target_c=renamed.target_c,
+            fan_level=renamed.fan_level,
+        )
+    )
+
+    engine.tick(NOW + timedelta(seconds=60))
+
+    assert sender.sent[-1] == ("room-device", studio)
+    stored = database.get_profile(profile.id)
+    assert stored is not None
+    assert stored.remote_id == "remote"
+    assert stored.sensor_id == "studio"
+    database.close()
+
+
+def test_a_sensorless_climate_is_not_bound_to_the_other_air_conditioner() -> None:
+    """The only conditioner that already has a sensor must not capture the other Segui.
+
+    Camera's profile is named for camera, but camera has no sensor yet and sala does.
+    Attaching camera's sensor afterwards must drive camera, not stay latched to sala.
+    """
+    database, warm, cool = _seed()
+    database.add_sensor(
+        Sensor(id="camera", name="Sensore camera", adapter_type="manual", config={})
+    )
+    database.add_sensor(Sensor(id="sala", name="Sensore sala", adapter_type="manual", config={}))
+    current = database.get_remote("remote")
+    assert current is not None
+    database.update_remote(
+        Remote(
+            id=current.id,
+            device_id=current.device_id,
+            name="Condizionatore camera",
+            icon="climate",
+            sort_order=0,
+            sensor_id=None,
+            target_c=current.target_c,
+            fan_level=current.fan_level,
+        )
+    )
+    database.add_remote(
+        Remote(
+            id="sala-ac",
+            device_id="room-device",
+            name="Condizionatore sala",
+            icon="climate",
+            sort_order=1,
+            sensor_id="sala",
+        )
+    )
+    _reading(database, 21, NOW, "sala")
+    _reading(database, 18, NOW + timedelta(seconds=60), "camera")
+    sender = Sender()
+    engine = FollowMeEngine(database=database, send=sender.send, clock=FrozenClock())
+    codec = engine.add_codec(
+        name="Tabella",
+        type="lookup_table",
+        config={
+            "rows": [
+                {"temperature_c": 21, "frame_hex": frame_to_hex(warm)},
+                {"temperature_c": 18, "frame_hex": frame_to_hex(cool)},
+            ]
+        },
+    )
+    profile = engine.add_profile(
+        name="Segui Condizionatore camera",
+        device_id="room-device",
+        sensor_id="sala",
+        codec_id=codec.id,
+        interval_seconds=60,
+        mode="live",
+        enabled=True,
+    )
+
+    engine.tick(NOW)
+    stored = database.get_profile(profile.id)
+    assert stored is not None
+    assert stored.remote_id != "sala-ac"
+
+    linked = database.get_remote("remote")
+    assert linked is not None
+    database.update_remote(
+        Remote(
+            id=linked.id,
+            device_id=linked.device_id,
+            name=linked.name,
+            icon=linked.icon,
+            sort_order=linked.sort_order,
+            sensor_id="camera",
+            target_c=linked.target_c,
+            fan_level=linked.fan_level,
+        )
+    )
+    engine.tick(NOW + timedelta(seconds=60))
+
+    assert sender.sent[-1] == ("room-device", cool)
+    stored = database.get_profile(profile.id)
+    assert stored is not None
+    assert stored.remote_id == "remote"
+    assert stored.sensor_id == "camera"
+    database.close()
+
+
 def test_a_device_error_does_not_stop_the_other_profile() -> None:
     database, warm, _off = _seed()
     engine, sender = _engine(database)
@@ -666,6 +989,89 @@ def test_power_on_sends_activation_again_and_reports_health() -> None:
     engine.tick(NOW + timedelta(seconds=60))
     assert sender.sent[-1] == ("room-device", warm)
     assert engine.status()[0].health == "ok"
+    database.close()
+
+
+def test_switching_off_another_remote_leaves_follow_me_running() -> None:
+    database, warm, _off = _seed()
+    engine, sender = _engine(database)
+    codec = engine.add_codec(
+        name="Tabella",
+        type="lookup_table",
+        config={"rows": [{"temperature_c": 21, "frame_hex": frame_to_hex(warm)}]},
+    )
+    _reading(database, 21, NOW)
+    current = database.get_remote("remote")
+    assert current is not None
+    database.update_remote(
+        Remote(
+            id=current.id,
+            device_id=current.device_id,
+            name=current.name,
+            icon=current.icon,
+            sort_order=current.sort_order,
+            sensor_id="room",
+            target_c=current.target_c,
+            fan_level=current.fan_level,
+        )
+    )
+    database.add_remote(
+        Remote(id="tv", device_id="room-device", name="TV", icon="tv", sort_order=1)
+    )
+    engine.add_profile(
+        name="Segui Clima",
+        device_id="room-device",
+        sensor_id="room",
+        codec_id=codec.id,
+        mode="live",
+        enabled=True,
+    )
+
+    engine.tick(NOW)
+    engine.power_off("room-device", remote_id="tv")
+    engine.tick(NOW + timedelta(seconds=60))
+
+    assert [item.detail for item in engine.status()] == [None]
+    assert len(sender.sent) == 2
+    database.close()
+
+
+def test_power_off_stops_silent_frames_until_the_next_power_on() -> None:
+    database, warm, off = _seed()
+    engine, sender = _engine(database)
+    codec = engine.add_codec(
+        name="Tabella",
+        type="lookup_table",
+        config={"rows": [{"temperature_c": 21, "frame_hex": frame_to_hex(warm)}]},
+    )
+    _reading(database, 21.4, NOW)
+    engine.add_profile(
+        name="Soggiorno",
+        device_id="room-device",
+        sensor_id="room",
+        codec_id=codec.id,
+        interval_seconds=60,
+        activation_code_id="off",
+        mode="live",
+        enabled=True,
+    )
+
+    engine.tick(NOW)
+    engine.tick(NOW + timedelta(seconds=20))
+    assert sender.sent == [("room-device", off), ("room-device", warm)]
+
+    engine.power_off("room-device")
+    engine.tick(NOW + timedelta(minutes=5))
+    engine.tick(NOW + timedelta(minutes=8))
+    assert sender.sent == [("room-device", off), ("room-device", warm)]
+    quiet = engine.status()[0]
+    assert quiet.detail == "quiet"
+    assert quiet.health == "off"
+
+    engine.power_on("room-device", NOW + timedelta(minutes=9))
+    assert sender.sent[-1] == ("room-device", off)
+    engine.tick(NOW + timedelta(minutes=9, seconds=21))
+    assert sender.sent[-1] == ("room-device", warm)
     database.close()
 
 
