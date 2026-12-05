@@ -423,6 +423,21 @@ def test_changing_the_fan_speed_does_not_rearm_follow_me() -> None:
     database.close()
 
 
+def test_the_swing_button_does_not_rearm_follow_me() -> None:
+    """Swing only moves the vane. It must not restart Follow Me with its beep."""
+    database, driver, service, _device_id, remote_id = _world()
+    rearmed: list[str] = []
+    service.set_on_power(rearmed.append)
+    swing = _midea(22)
+    service.import_codes(remote_id, [ImportedCode(name="swing", frame_hex=frame_to_hex(swing))])
+
+    service.send_code_by_name(remote_id, "swing")
+
+    assert driver.sent == [(RM4.mac, swing)]
+    assert rearmed == []
+    database.close()
+
+
 def test_the_power_button_still_rearms_follow_me() -> None:
     database, driver, service, _device_id, remote_id = _world()
     rearmed: list[str] = []

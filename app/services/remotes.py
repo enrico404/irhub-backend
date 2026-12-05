@@ -35,7 +35,7 @@ logger = logging.getLogger("irhub.remotes")
 # on. Re-arming Follow Me after one of them would send the activation frame again
 # and knock the fan back to its lowest step.
 _SETTING_PREFIXES = ("target", "temp", "clima", "fan-", "ifeel")
-_SETTING_NAMES = frozenset({"up", "down", "off", "spento"})
+_SETTING_NAMES = frozenset({"up", "down", "off", "spento", "swing"})
 _POWER_NAMES = frozenset({"power", "on", "accendi", "accensione"})
 
 
