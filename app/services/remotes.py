@@ -248,7 +248,8 @@ class RemoteService:
         if remote.brand != "midea":
             raise ValidationError(
                 "errors.routine.no_midea",
-                "This air conditioner has no known command layout, so a temperature cannot be composed",
+                "This air conditioner has no known command layout, "
+                "so a temperature cannot be composed",
             )
         source = self._midea_source(remote.id)
         try:

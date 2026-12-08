@@ -603,7 +603,13 @@ def test_another_brand_sends_the_learned_power_command_whole() -> None:
     learned = _midea_frame(0xB2, 0x9F, 0x6C)
     service.import_codes(remote.id, [ImportedCode(name="power", frame_hex=frame_to_hex(learned))])
     service.import_codes(
-        remote.id, [ImportedCode(name="fan-3", frame_hex=frame_to_hex(_midea_frame(0xB2, 0x3F, 0x6C)))]
+        remote.id,
+        [
+            ImportedCode(
+                name="fan-3",
+                frame_hex=frame_to_hex(_midea_frame(0xB2, 0x3F, 0x6C)),
+            )
+        ],
     )
     service.update_remote(remote.id, target_c=20, fan_level="3")
 
