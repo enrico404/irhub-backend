@@ -150,9 +150,9 @@ class Database:
         self._execute(
             """
             INSERT INTO remotes (
-                id, device_id, name, icon, sort_order, sensor_id, target_c, fan_level, power
+                id, device_id, name, icon, sort_order, sensor_id, target_c, fan_level, power, brand
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 remote.id,
@@ -164,6 +164,7 @@ class Database:
                 remote.target_c,
                 remote.fan_level,
                 remote.power,
+                remote.brand,
             ),
         )
 
@@ -183,7 +184,7 @@ class Database:
             """
             UPDATE remotes
             SET name = ?, icon = ?, sort_order = ?, sensor_id = ?, target_c = ?,
-                fan_level = ?, power = ?
+                fan_level = ?, power = ?, brand = ?
             WHERE id = ?
             """,
             (
@@ -194,6 +195,7 @@ class Database:
                 remote.target_c,
                 remote.fan_level,
                 remote.power,
+                remote.brand,
                 remote.id,
             ),
         )
@@ -630,6 +632,7 @@ def _remote(row: sqlite3.Row) -> Remote:
         target_c=row["target_c"] if "target_c" in keys else 22,
         fan_level=row["fan_level"] if "fan_level" in keys else "auto",
         power=row["power"] if "power" in keys else "unknown",
+        brand=row["brand"] if "brand" in keys else "midea",
     )
 
 

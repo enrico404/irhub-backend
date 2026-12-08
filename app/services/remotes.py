@@ -92,7 +92,14 @@ class RemoteService:
         self._require_device(device_id)
         return self._database.list_remotes(device_id)
 
-    def add_remote(self, device_id: str, *, name: str, icon: str = "remote") -> Remote:
+    def add_remote(
+        self,
+        device_id: str,
+        *,
+        name: str,
+        icon: str = "remote",
+        brand: str = "midea",
+    ) -> Remote:
         self._require_device(device_id)
         remote = Remote(
             id=uuid4().hex,
@@ -100,6 +107,7 @@ class RemoteService:
             name=name,
             icon=icon,
             sort_order=len(self._database.list_remotes(device_id)),
+            brand=brand,
         )
         self._database.add_remote(remote)
         return remote
@@ -131,6 +139,7 @@ class RemoteService:
             target_c=current.target_c if target_c is None else target_c,
             fan_level=current.fan_level if fan_level is None else fan_level,
             power=current.power if power is None else power,
+            brand=current.brand,
         )
         self._database.update_remote(updated)
         return updated
@@ -164,6 +173,7 @@ class RemoteService:
             sensor_id=sensor_id,
             target_c=source.target_c,
             fan_level=source.fan_level,
+            brand=source.brand,
         )
         profile = self._profile_for_remote(source)
         if profile is not None and self._database.get_codec(profile.codec_id) is None:
@@ -235,6 +245,11 @@ class RemoteService:
         button happened to be newest: temperature and fan travel in the same frame.
         """
         remote = self._require_remote(remote_id)
+        if remote.brand != "midea":
+            raise ValidationError(
+                "errors.routine.no_midea",
+                "This air conditioner has no known command layout, so a temperature cannot be composed",
+            )
         source = self._midea_source(remote.id)
         try:
             frame = with_midea_fan(with_midea_temp(source, temperature_c), remote.fan_level)
@@ -304,9 +319,11 @@ class RemoteService:
         # (21 degrees, whatever fan the physical remote had). Turning the AC on must
         # use the temperature and fan saved on the climate screen instead.
         fan_only = self._is_fan_button(code)
-        if fan_only:
+        # Only Midea/Arca has a known layout. Another brand sends the learned command whole.
+        rewrites_bits = remote.brand == "midea"
+        if rewrites_bits and fan_only:
             desired = self._fan_button_frame(remote, packet)
-        elif self._is_power_button(code):
+        elif rewrites_bits and self._is_power_button(code):
             desired = self._power_on_frame(remote, packet)
         else:
             desired = packet

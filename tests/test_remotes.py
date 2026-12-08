@@ -322,6 +322,37 @@ async def test_the_api_saves_the_fan_speed_and_rejects_an_unknown_one(
 
 
 @pytest.mark.asyncio
+async def test_a_new_climate_remembers_midea_or_another_brand(
+    api_client: tuple[httpx.AsyncClient, FakeDriver],
+) -> None:
+    client, _driver = api_client
+    created = await client.post("/api/devices", json={"ip": RM4.ip, "name": "Soggiorno"})
+    device_id = created.json()["id"]
+
+    other = await client.post(
+        f"/api/devices/{device_id}/remotes",
+        json={"name": "Sala", "icon": "climate", "brand": "other"},
+    )
+    assert other.status_code == 201
+    assert other.json()["brand"] == "other"
+    listed = await client.get(f"/api/devices/{device_id}/remotes")
+    assert listed.json()[0]["brand"] == "other"
+
+    midea = await client.post(
+        f"/api/devices/{device_id}/remotes",
+        json={"name": "Camera", "icon": "climate"},
+    )
+    assert midea.json()["brand"] == "midea"
+
+    rejected = await client.post(
+        f"/api/devices/{device_id}/remotes",
+        json={"name": "Bagno", "icon": "climate", "brand": "daikin"},
+    )
+    assert rejected.status_code == 422
+    assert rejected.json()["translation_key"] == "errors.remote.brand"
+
+
+@pytest.mark.asyncio
 async def test_http_cancel_and_busy_do_not_overlap(
     api_client: tuple[httpx.AsyncClient, FakeDriver],
 ) -> None:
@@ -562,6 +593,31 @@ def test_the_power_button_sends_the_saved_climate_not_the_learned_snapshot() -> 
     assert remembered.fan_level == "3"
     assert remembered.power == "on"
     assert rearmed == [remote_id]
+    database.close()
+
+
+def test_another_brand_sends_the_learned_power_command_whole() -> None:
+    """Without a known bit layout, power must leave as it was learned, even at 21 degrees."""
+    database, driver, service, device_id, _remote_id = _world()
+    remote = service.add_remote(device_id, name="Altro", icon="climate", brand="other")
+    learned = _midea_frame(0xB2, 0x9F, 0x6C)
+    service.import_codes(remote.id, [ImportedCode(name="power", frame_hex=frame_to_hex(learned))])
+    service.import_codes(
+        remote.id, [ImportedCode(name="fan-3", frame_hex=frame_to_hex(_midea_frame(0xB2, 0x3F, 0x6C)))]
+    )
+    service.update_remote(remote.id, target_c=20, fan_level="3")
+
+    service.send_code_by_name(remote.id, "power")
+    service.send_code_by_name(remote.id, "fan-3")
+
+    assert driver.sent[0][1] == learned
+    assert driver.sent[1][1] == _midea_frame(0xB2, 0x3F, 0x6C)
+    copied = service.clone_remote(remote.id, name="Copia", device_id=device_id, sensor_id="room")
+    assert copied.remote.brand == "other"
+    with pytest.raises(ValidationError) as caught:
+        service.send_midea_temperature(remote.id, 20)
+    assert caught.value.translation_key == "errors.routine.no_midea"
+    assert len(driver.sent) == 2
     database.close()
 
 

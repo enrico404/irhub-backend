@@ -13,6 +13,7 @@ router = APIRouter(dependencies=[Depends(require_access)])
 class RemoteRequest(BaseModel):
     name: str
     icon: str = "remote"
+    brand: str = "midea"
 
 
 class RemoteResponse(BaseModel):
@@ -25,6 +26,7 @@ class RemoteResponse(BaseModel):
     target_c: int = 22
     fan_level: str = "auto"
     power: str = "unknown"
+    brand: str = "midea"
 
 
 class RemoteUpdateRequest(BaseModel):
@@ -92,6 +94,7 @@ def _remote(remote: Remote) -> RemoteResponse:
         target_c=remote.target_c,
         fan_level=remote.fan_level,
         power=remote.power,
+        brand=remote.brand,
     )
 
 
@@ -114,7 +117,9 @@ def list_remotes(device_id: str, request: Request) -> list[RemoteResponse]:
 
 @router.post("/devices/{device_id}/remotes", status_code=status.HTTP_201_CREATED)
 def create_remote(device_id: str, body: RemoteRequest, request: Request) -> RemoteResponse:
-    remote = _service(request).add_remote(device_id, name=body.name, icon=body.icon)
+    remote = _service(request).add_remote(
+        device_id, name=body.name, icon=body.icon, brand=body.brand
+    )
     return _remote(remote)
 
 
@@ -155,6 +160,8 @@ def clone_remote(remote_id: str, body: CloneRemoteRequest, request: Request) -> 
         sensor_id=remote.sensor_id,
         target_c=remote.target_c,
         fan_level=remote.fan_level,
+        power=remote.power,
+        brand=remote.brand,
         follow_profile_id=cloned.follow_profile_id,
     )
 

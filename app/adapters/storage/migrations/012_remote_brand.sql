@@ -1,0 +1,1 @@
+ALTER TABLE remotes ADD COLUMN brand TEXT NOT NULL DEFAULT 'midea';

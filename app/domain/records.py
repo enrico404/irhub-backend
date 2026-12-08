@@ -156,6 +156,7 @@ class Remote:
         target_c: int = 22,
         fan_level: str = "auto",
         power: str = "unknown",
+        brand: str = "midea",
     ) -> None:
         self.id = _identifier(id)
         self.device_id = _identifier(device_id)
@@ -174,6 +175,9 @@ class Remote:
         if power not in {"on", "off", "unknown"}:
             raise _fail("errors.remote.power", "Power must be on, off, or unknown")
         self.power = power
+        if brand not in {"midea", "other"}:
+            raise _fail("errors.remote.brand", "Brand must be midea or other")
+        self.brand = brand
 
 
 class Code:
