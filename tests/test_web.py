@@ -41,6 +41,7 @@ async def test_frontend_pages_and_assets_are_served(tmp_path: Path) -> None:
         worker = await client.get("/sw.js")
 
     assert home.status_code == 200
+    assert home.headers["cache-control"] == "no-store"
     assert "IRHub telefono" in home.text
     assert devices.status_code == 200
     assert "IRHub telefono" in devices.text
@@ -49,6 +50,36 @@ async def test_frontend_pages_and_assets_are_served(tmp_path: Path) -> None:
     assert manifest.headers["content-type"].startswith("application/manifest+json")
     assert manifest.text == "{}"
     assert worker.headers["content-type"].startswith("text/javascript")
+    assert worker.headers["cache-control"] == "no-store"
+
+
+async def test_the_installed_app_reads_a_fresh_version(tmp_path: Path) -> None:
+    (tmp_path / "index.html").write_text("pagina", encoding="utf-8")
+    (tmp_path / "version.json").write_text('{"version": "1.0.2"}\n', encoding="utf-8")
+    app = FastAPI()
+    assert attach_frontend(app, tmp_path) is True
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        version = await client.get("/api/version")
+
+    assert version.status_code == 200
+    assert version.json() == {"version": "1.0.2"}
+    assert version.headers["cache-control"] == "no-store"
+
+
+async def test_a_missing_version_does_not_break_the_page(tmp_path: Path) -> None:
+    (tmp_path / "index.html").write_text("pagina", encoding="utf-8")
+    (tmp_path / "version.json").write_text("{", encoding="utf-8")
+    app = FastAPI()
+    assert attach_frontend(app, tmp_path) is True
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        version = await client.get("/api/version")
+
+    assert version.status_code == 200
+    assert version.json() == {"version": ""}
 
 
 async def test_frontend_does_not_hide_the_api(tmp_path: Path) -> None:
@@ -116,7 +147,7 @@ async def test_a_digested_icon_is_cached_for_good(tmp_path: Path) -> None:
 
     assert icon.status_code == 200
     assert "immutable" in icon.headers["cache-control"]
-    assert manifest.headers["cache-control"] == "no-cache"
+    assert manifest.headers["cache-control"] == "no-store"
 
 
 async def test_an_unversioned_file_keeps_the_plain_response(tmp_path: Path) -> None:

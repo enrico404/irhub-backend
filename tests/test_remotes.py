@@ -351,6 +351,10 @@ async def test_a_new_climate_remembers_midea_or_another_brand(
     assert rejected.status_code == 422
     assert rejected.json()["translation_key"] == "errors.remote.brand"
 
+    changed = await client.patch(f"/api/remotes/{other.json()['id']}", json={"brand": "midea"})
+    assert changed.status_code == 200
+    assert changed.json()["brand"] == "midea"
+
 
 @pytest.mark.asyncio
 async def test_http_cancel_and_busy_do_not_overlap(

@@ -122,6 +122,7 @@ class RemoteService:
         target_c: int | None = None,
         fan_level: str | None = None,
         power: str | None = None,
+        brand: str | None = None,
     ) -> Remote:
         current = self._require_remote(remote_id)
         if sensor_id is not None and self._database.get_sensor(sensor_id) is None:
@@ -139,7 +140,7 @@ class RemoteService:
             target_c=current.target_c if target_c is None else target_c,
             fan_level=current.fan_level if fan_level is None else fan_level,
             power=current.power if power is None else power,
-            brand=current.brand,
+            brand=current.brand if brand is None else brand,
         )
         self._database.update_remote(updated)
         return updated

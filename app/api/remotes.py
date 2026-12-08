@@ -35,6 +35,7 @@ class RemoteUpdateRequest(BaseModel):
     clear_sensor: bool = False
     target_c: int | None = Field(default=None, ge=16, le=30)
     fan_level: str | None = None
+    brand: str | None = None
 
 
 class CloneRemoteRequest(BaseModel):
@@ -133,6 +134,7 @@ def update_remote(remote_id: str, body: RemoteUpdateRequest, request: Request) -
             clear_sensor=body.clear_sensor,
             target_c=body.target_c,
             fan_level=body.fan_level,
+            brand=body.brand,
         )
     )
 

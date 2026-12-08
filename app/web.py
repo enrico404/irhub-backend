@@ -1,9 +1,10 @@
+import json
 import re
 import socket
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.domain.settings import Settings
@@ -14,7 +15,9 @@ _MEDIA_TYPES = {
     ".webmanifest": "application/manifest+json",
     ".js": "text/javascript",
 }
-_NO_CACHE = {"Cache-Control": "no-cache"}
+# The installed phone app keeps the last page it opened. no-store stops the
+# next copy from being saved; a new address is what drops the copy already saved.
+_NO_STORE = {"Cache-Control": "no-store"}
 # A name carrying its own content digest can be cached for good: a redrawn icon
 # is published under a new name, never under the old one.
 _IMMUTABLE = {"Cache-Control": "public, max-age=31536000, immutable"}
@@ -37,9 +40,13 @@ def attach_frontend(app: FastAPI, directory: Path | None = None) -> bool:
     if assets.is_dir():
         app.mount("/assets", StaticFiles(directory=assets), name="frontend-assets")
 
+    @app.get("/api/version", include_in_schema=False)
+    def frontend_version() -> JSONResponse:
+        return JSONResponse({"version": app_version(root)}, headers=_NO_STORE)
+
     @app.get("/", include_in_schema=False)
     def frontend_index() -> FileResponse:
-        return FileResponse(index)
+        return frontend_response(index)
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def frontend_page(full_path: str) -> FileResponse:
@@ -51,6 +58,21 @@ def attach_frontend(app: FastAPI, directory: Path | None = None) -> bool:
     return True
 
 
+def app_version(root: Path) -> str:
+    """The version baked into this frontend build, or nothing when it is absent."""
+    file = root / "version.json"
+    if not file.is_file():
+        return ""
+    try:
+        payload = json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeError):
+        return ""
+    version = payload.get("version") if isinstance(payload, dict) else None
+    if not isinstance(version, str):
+        return ""
+    return version.strip()
+
+
 def static_missing(full_path: str) -> bool:
     """True when the request names a file the page embeds, not a page route."""
     return Path(full_path).suffix.lower() in _STATIC
@@ -59,8 +81,8 @@ def static_missing(full_path: str) -> bool:
 def frontend_response(path: Path) -> FileResponse:
     media_type = _MEDIA_TYPES.get(path.suffix.lower())
     headers = None
-    if path.name in {"index.html", "sw.js", "manifest.webmanifest"}:
-        headers = _NO_CACHE
+    if path.name in {"index.html", "sw.js", "manifest.webmanifest", "version.json"}:
+        headers = _NO_STORE
     elif _DIGESTED.search(path.name):
         headers = _IMMUTABLE
     if media_type is None and headers is None:
