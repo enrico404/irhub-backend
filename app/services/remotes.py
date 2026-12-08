@@ -300,8 +300,17 @@ class RemoteService:
         # A learned fan button was captured at whatever temperature the AC had then, so
         # sending it raw would also move the degrees. Keep the temperature where it is
         # and take only the fan speed from the button.
+        # The power button is the other way around: it was captured as a whole snapshot
+        # (21 degrees, whatever fan the physical remote had). Turning the AC on must
+        # use the temperature and fan saved on the climate screen instead.
         fan_only = self._is_fan_button(code)
-        desired = self._fan_button_frame(remote, packet) if fan_only else packet
+        if fan_only:
+            desired = self._fan_button_frame(remote, packet)
+        elif self._is_power_button(code):
+            desired = self._power_on_frame(remote, packet)
+        else:
+            desired = packet
+        applied_saved_state = desired is not packet
         try:
             self._send(device, desired)
         except Exception:
@@ -328,7 +337,8 @@ class RemoteService:
         # A learned frame that sets a temperature says where the air conditioner is now:
         # keep the saved target in step, so the Clima screen never shows a stale number.
         # A fan button carries the current target already, so it changes nothing.
-        if not fan_only:
+        # Power-on already sent the saved target, so the learned 21 must not replace it.
+        if not fan_only and not applied_saved_state:
             values = midea_bytes(packet)
             if values is not None and is_midea_active_frame(packet):
                 temperature = _NIBBLE_TEMP.get(values[4] >> 4)
@@ -346,6 +356,28 @@ class RemoteService:
         elif _turns_the_ac_on(code, packet):
             self.update_remote(remote.id, power="on")
             self._notify_power(remote.id)
+
+    def _power_on_frame(self, remote: Remote, packet: bytes) -> bytes:
+        """The learned power-on frame with the climate screen's temperature and fan.
+
+        The button was captured at one moment (for example 21 degrees and fan 1).
+        The screen is the state the user actually wants: 20 degrees and fan 3.
+        A frame that is not a Midea power-on command is sent exactly as learned.
+        """
+        values = midea_bytes(packet)
+        if values is None or not is_midea_active_frame(packet):
+            return packet
+        if _NIBBLE_TEMP.get(values[4] >> 4) is None:
+            return packet
+        try:
+            tuned = with_midea_temp(packet, remote.target_c)
+            return with_midea_fan(tuned, remote.fan_level)
+        except IrFrameError:
+            return packet
+
+    @staticmethod
+    def _is_power_button(code: Code) -> bool:
+        return code.name.strip().lower() in _POWER_NAMES
 
     def _fan_button_frame(self, remote: Remote, packet: bytes) -> bytes:
         """A fan button's frame with the remote's current temperature written in.

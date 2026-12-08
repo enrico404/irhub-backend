@@ -528,8 +528,40 @@ def test_the_power_button_still_rearms_follow_me() -> None:
 
     service.send_code_by_name(remote_id, "power")
 
-    assert driver.sent == [(RM4.mac, power)]
+    values = midea_bytes(driver.sent[-1][1])
+    assert values is not None
+    # The screen still has its defaults: 22 degrees and fan auto, not the learned fan nibble.
+    assert values[4] >> 4 == 0x7
+    assert (values[2] & 0xF0) >> 4 == 0xB
     assert len(rearmed) == 1
+    database.close()
+
+
+def test_the_power_button_sends_the_saved_climate_not_the_learned_snapshot() -> None:
+    """The bug: power was learned at 21, so turning the AC on ignored 20 degrees and fan 3."""
+    database, driver, service, _device_id, remote_id = _world()
+    rearmed: list[str] = []
+    service.set_on_power(rearmed.append)
+    # Captured while the physical remote showed 21 degrees and fan 1.
+    learned = _midea_frame(0xB2, 0x9F, 0x6C)
+    service.import_codes(remote_id, [ImportedCode(name="power", frame_hex=frame_to_hex(learned))])
+    service.update_remote(remote_id, target_c=20, fan_level="3")
+
+    service.send_code_by_name(remote_id, "power")
+
+    values = midea_bytes(driver.sent[-1][1])
+    assert values is not None
+    assert (values[2] & 0x0F) == 0x0F  # still a power-on frame
+    assert (values[2] & 0xF0) >> 4 == 0x3  # fan 3, not the learned fan 1
+    assert values[3] == (~values[2]) & 0xFF
+    assert values[4] >> 4 == 0x2  # 20 degrees, not the learned 21
+    assert (values[4] & 0x0F) == 0x0C  # the learned mode stays
+    assert values[5] == (~values[4]) & 0xFF
+    remembered = service.update_remote(remote_id, target_c=None)
+    assert remembered.target_c == 20
+    assert remembered.fan_level == "3"
+    assert remembered.power == "on"
+    assert rearmed == [remote_id]
     database.close()
 
 

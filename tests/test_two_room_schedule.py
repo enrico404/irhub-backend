@@ -461,9 +461,7 @@ def test_saving_while_the_signal_goes_out_does_not_send_it_again() -> None:
         send_temperature=send_temperature,
         activate=signals.activate,
     )
-    triggers = [
-        TriggerDraft(weekdays=WEEKEND, hour=7, minute=30, steps=_on(SALA, 20, SALA_FOLLOW))
-    ]
+    triggers = [TriggerDraft(weekdays=WEEKEND, hour=7, minute=30, steps=_on(SALA, 20, SALA_FOLLOW))]
     saved = scheduler.add_routine(
         name="Programmazione festivi sala",
         timezone="Europe/Rome",
@@ -825,26 +823,51 @@ def _programmed() -> tuple[Signals, Scheduler]:
         step_temperature=signals.step_temperature,
         activate=signals.activate,
     )
-    _add(scheduler, "Programmazione mattina sala", WORKDAYS, [
-        (6, 15, _on(SALA, 20, SALA_FOLLOW)),
-        (8, 0, _off(SALA)),
-    ])
-    _add(scheduler, "Programmazione pomeriggio sala", WORKDAYS, [
-        (12, 0, _on(SALA, 20, SALA_FOLLOW)),
-        (21, 0, _off(SALA)),
-    ])
-    _add(scheduler, "Programmazione festivi sala", WEEKEND, [
-        (7, 30, _on(SALA, 20, SALA_FOLLOW)),
-        (21, 0, _off(SALA)),
-    ])
-    _add(scheduler, "Programmazione camera mattina", EVERY_DAY, [
-        (6, 30, _on(CAMERA, 19, CAMERA_FOLLOW)),
-        (8, 0, _off(CAMERA)),
-    ])
-    _add(scheduler, "Programmazione camera sera", EVERY_DAY, [
-        (20, 0, _on(CAMERA, 19, CAMERA_FOLLOW)),
-        (23, 0, _off(CAMERA)),
-    ])
+    _add(
+        scheduler,
+        "Programmazione mattina sala",
+        WORKDAYS,
+        [
+            (6, 15, _on(SALA, 20, SALA_FOLLOW)),
+            (8, 0, _off(SALA)),
+        ],
+    )
+    _add(
+        scheduler,
+        "Programmazione pomeriggio sala",
+        WORKDAYS,
+        [
+            (12, 0, _on(SALA, 20, SALA_FOLLOW)),
+            (21, 0, _off(SALA)),
+        ],
+    )
+    _add(
+        scheduler,
+        "Programmazione festivi sala",
+        WEEKEND,
+        [
+            (7, 30, _on(SALA, 20, SALA_FOLLOW)),
+            (21, 0, _off(SALA)),
+        ],
+    )
+    _add(
+        scheduler,
+        "Programmazione camera mattina",
+        EVERY_DAY,
+        [
+            (6, 30, _on(CAMERA, 19, CAMERA_FOLLOW)),
+            (8, 0, _off(CAMERA)),
+        ],
+    )
+    _add(
+        scheduler,
+        "Programmazione camera sera",
+        EVERY_DAY,
+        [
+            (20, 0, _on(CAMERA, 19, CAMERA_FOLLOW)),
+            (23, 0, _off(CAMERA)),
+        ],
+    )
     return signals, scheduler
 
 
