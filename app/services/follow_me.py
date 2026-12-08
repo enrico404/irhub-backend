@@ -304,6 +304,16 @@ class FollowMeEngine:
                     sensor_c=reading.temperature_c,
                 )
             return
+        # The beep above is the arming signal. Everything after it is the silent
+        # update, repeated on the interval. It is infrared, so it goes out only
+        # while the associated conditioner is stored as on. The in-memory pause
+        # from power_off() does not survive a restart; the stored power does.
+        if not self._silent_frame_allowed(profile):
+            runtime.state = "running"
+            runtime.detail = "quiet"
+            return
+        if runtime.detail == "quiet":
+            runtime.detail = None
         if (
             runtime.last_temperature_at is not None
             and now - runtime.last_temperature_at < timedelta(seconds=profile.interval_seconds)
@@ -397,6 +407,26 @@ class FollowMeEngine:
             runtime.last_temperature_at = None
         return self._require(profile.id)
 
+    def _silent_frame_allowed(self, profile: FollowMeProfile) -> bool:
+        """True when a silent temperature frame may be sent to this conditioner."""
+        remote = self._driven_remote(profile)
+        if remote is None:
+            return True
+        return remote.power == "on"
+
+    def _driven_remote(self, profile: FollowMeProfile) -> Remote | None:
+        """The conditioner this profile drives, including one linked only by its sensor."""
+        remote = self._conditioner(profile)
+        if remote is not None:
+            return remote
+        remote_id = self._climate_remote_id(profile)
+        if remote_id is None:
+            return None
+        found = self._database.get_remote(remote_id)
+        if found is None or found.device_id != profile.device_id:
+            return None
+        return found
+
     def _conditioner(self, profile: FollowMeProfile) -> Remote | None:
         if profile.remote_id is not None:
             saved = self._database.get_remote(profile.remote_id)
@@ -466,7 +496,7 @@ class FollowMeEngine:
 
 
 def _health(runtime: _Runtime) -> FollowMeHealth:
-    if runtime.quiet or runtime.state == "disabled":
+    if runtime.quiet or runtime.detail == "quiet" or runtime.state == "disabled":
         return "off"
     if runtime.state in {"error", "degraded"}:
         return "problem"

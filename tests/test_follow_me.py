@@ -66,7 +66,14 @@ def _seed() -> tuple[Database, bytes, bytes]:
     database.add_sensor(Sensor(id="room", name="Stanza", adapter_type="manual", config={}))
     database.add_sensor(Sensor(id="other", name="Altra", adapter_type="manual", config={}))
     database.add_remote(
-        Remote(id="remote", device_id="room-device", name="Clima", icon="ac", sort_order=0)
+        Remote(
+            id="remote",
+            device_id="room-device",
+            name="Clima",
+            icon="ac",
+            sort_order=0,
+            power="on",
+        )
     )
     database.add_code(
         Code(
@@ -110,6 +117,36 @@ def _reading(
             recorded_at=when,
         )
     )
+
+
+def _set_power(
+    database: Database,
+    power: str,
+    remote_id: str = "remote",
+    *,
+    sensor_id: str | None = None,
+) -> None:
+    current = database.get_remote(remote_id)
+    assert current is not None
+    database.update_remote(
+        Remote(
+            id=current.id,
+            device_id=current.device_id,
+            name=current.name,
+            icon=current.icon,
+            sort_order=current.sort_order,
+            sensor_id=current.sensor_id if sensor_id is None else sensor_id,
+            target_c=current.target_c,
+            fan_level=current.fan_level,
+            power=power,
+            brand=current.brand,
+        )
+    )
+
+
+def _midea_silent(frame: bytes) -> bool:
+    """The no-beep Follow Me update is the byte with the high bit set (0xC0 + degrees)."""
+    return (_decode_midea_bytes(frame)[2] & 0x80) != 0
 
 
 def test_lookup_uses_the_nearest_learned_frame() -> None:
@@ -479,6 +516,7 @@ def test_two_climates_follow_their_own_sensors() -> None:
             sort_order=1,
             sensor_id="room",
             fan_level="2",
+            power="on",
         )
     )
     database.add_remote(
@@ -490,6 +528,7 @@ def test_two_climates_follow_their_own_sensors() -> None:
             sort_order=0,
             sensor_id="camera",
             fan_level="3",
+            power="on",
         )
     )
     _reading(database, 21, NOW, "room")
@@ -560,6 +599,7 @@ def test_a_reassociated_sensor_drives_the_silent_frame() -> None:
             sensor_id="camera",
             target_c=current.target_c,
             fan_level=current.fan_level,
+            power="on",
         )
     )
     _reading(database, 21, NOW, "room")
@@ -622,6 +662,7 @@ def test_swapped_sensors_on_one_broadlink_follow_each_climate_name() -> None:
             sensor_id="camera",
             target_c=current.target_c,
             fan_level=current.fan_level,
+            power="on",
         )
     )
     database.add_remote(
@@ -632,6 +673,7 @@ def test_swapped_sensors_on_one_broadlink_follow_each_climate_name() -> None:
             icon="climate",
             sort_order=1,
             sensor_id="sala",
+            power="on",
         )
     )
     _reading(database, 21, NOW, "sala")
@@ -698,6 +740,7 @@ def test_segui_follows_the_conditioners_sensor_after_the_climate_is_renamed() ->
             sensor_id="camera",
             target_c=current.target_c,
             fan_level=current.fan_level,
+            power="on",
         )
     )
     database.add_remote(
@@ -708,6 +751,7 @@ def test_segui_follows_the_conditioners_sensor_after_the_climate_is_renamed() ->
             icon="climate",
             sort_order=1,
             sensor_id="sala",
+            power="on",
         )
     )
     _reading(database, 21, NOW, "sala")
@@ -759,6 +803,7 @@ def test_segui_follows_the_conditioners_sensor_after_the_climate_is_renamed() ->
             sensor_id="studio",
             target_c=renamed.target_c,
             fan_level=renamed.fan_level,
+            power="on",
         )
     )
 
@@ -795,6 +840,7 @@ def test_a_sensorless_climate_is_not_bound_to_the_other_air_conditioner() -> Non
             sensor_id=None,
             target_c=current.target_c,
             fan_level=current.fan_level,
+            power="on",
         )
     )
     database.add_remote(
@@ -848,6 +894,7 @@ def test_a_sensorless_climate_is_not_bound_to_the_other_air_conditioner() -> Non
             sensor_id="camera",
             target_c=linked.target_c,
             fan_level=linked.fan_level,
+            power="on",
         )
     )
     engine.tick(NOW + timedelta(seconds=60))
@@ -1013,6 +1060,7 @@ def test_switching_off_another_remote_leaves_follow_me_running() -> None:
             sensor_id="room",
             target_c=current.target_c,
             fan_level=current.fan_level,
+            power="on",
         )
     )
     database.add_remote(
@@ -1072,6 +1120,310 @@ def test_power_off_stops_silent_frames_until_the_next_power_on() -> None:
     assert sender.sent[-1] == ("room-device", off)
     engine.tick(NOW + timedelta(minutes=9, seconds=21))
     assert sender.sent[-1] == ("room-device", warm)
+    database.close()
+
+
+def _camera_profile(database: Database, engine: FollowMeEngine, *, power: str):
+    _set_power(database, power, sensor_id="room")
+    codec = engine.add_codec(
+        name="Midea Camera",
+        type="protocol",
+        config={"protocol": "midea_follow_me", "tail_byte": 0x6E},
+    )
+    _reading(database, 19.3, NOW)
+    return engine.add_profile(
+        name="Segui Camera",
+        device_id="room-device",
+        sensor_id="room",
+        codec_id=codec.id,
+        interval_seconds=60,
+        stale_after_seconds=3600,
+        mode="live",
+        enabled=True,
+        remote_id="remote",
+    )
+
+
+def test_a_silent_frame_is_not_sent_while_the_conditioner_is_off() -> None:
+    """The camera sensor must not keep blasting silent updates at a unit that is off.
+
+    Follow Me stays enabled after the morning schedule switches the unit off.
+    The stored power is off. That is enough to withhold every silent frame,
+    even when this process never saw the off button.
+    """
+    database, _warm, _off = _seed()
+    hub = EventHub()
+    queue = hub.subscribe()
+    sender = Sender()
+    engine = FollowMeEngine(database=database, send=sender.send, clock=FrozenClock(), events=hub)
+    profile = _camera_profile(database, engine, power="off")
+
+    engine.activate(profile.id, NOW)
+    while not queue.empty():
+        queue.get_nowait()
+    sent_after_beep = len(sender.sent)
+    _reading(database, 20.2, NOW + timedelta(seconds=50))
+    for minutes in (1, 3, 6, 12, 30):
+        engine.tick(NOW + timedelta(minutes=minutes))
+
+    assert len(sender.sent) == sent_after_beep
+    assert not any(_midea_silent(frame) for _device, frame in sender.sent)
+    assert engine.planned == sender.sent
+    assert queue.empty()
+    quiet = engine.status()[0]
+    assert quiet.detail == "quiet"
+    assert quiet.health == "off"
+    database.close()
+
+
+def test_a_silent_frame_is_not_sent_while_power_was_never_recorded() -> None:
+    """Unknown is not on. A silent frame waits until the conditioner is set to acceso."""
+    database, _warm, _off = _seed()
+    engine, sender = _engine(database)
+    profile = _camera_profile(database, engine, power="unknown")
+
+    engine.activate(profile.id, NOW)
+    sent_after_beep = len(sender.sent)
+    _reading(database, 20.2, NOW + timedelta(seconds=50))
+    engine.tick(NOW + timedelta(seconds=60))
+    engine.tick(NOW + timedelta(seconds=120))
+
+    assert len(sender.sent) == sent_after_beep
+    assert not any(_midea_silent(frame) for _device, frame in sender.sent)
+    assert engine.status()[0].health == "off"
+    database.close()
+
+
+def test_a_silent_frame_is_sent_while_the_conditioner_is_on() -> None:
+    database, _warm, _off = _seed()
+    engine, sender = _engine(database)
+    profile = _camera_profile(database, engine, power="on")
+
+    engine.activate(profile.id, NOW)
+    _reading(database, 20.2, NOW + timedelta(seconds=50))
+    engine.tick(NOW + timedelta(seconds=60))
+
+    assert len(sender.sent) == 2
+    assert _midea_silent(sender.sent[-1][1])
+    assert engine.status()[0].health == "ok"
+    assert engine.status()[0].detail is None
+    database.close()
+
+
+def test_silent_frames_resume_when_the_stored_power_turns_on() -> None:
+    """Turning the stored state back to on is what releases the next silent update.
+
+    The in-memory pause is not involved: nobody called power_off or power_on.
+    """
+    database, _warm, _off = _seed()
+    engine, sender = _engine(database)
+    profile = _camera_profile(database, engine, power="on")
+
+    engine.activate(profile.id, NOW)
+    _reading(database, 20.2, NOW + timedelta(seconds=50))
+    engine.tick(NOW + timedelta(seconds=60))
+    assert _midea_silent(sender.sent[-1][1])
+
+    _set_power(database, "off")
+    _reading(database, 21.0, NOW + timedelta(seconds=110))
+    engine.tick(NOW + timedelta(seconds=120))
+    assert len(sender.sent) == 2
+    assert engine.status()[0].health == "off"
+
+    _set_power(database, "on")
+    _reading(database, 21.4, NOW + timedelta(seconds=170))
+    engine.tick(NOW + timedelta(seconds=180))
+
+    assert len(sender.sent) == 3
+    assert _midea_silent(sender.sent[-1][1])
+    assert _decode_midea_bytes(sender.sent[-1][1])[2] == 0xD5
+    assert engine.status()[0].health == "ok"
+    database.close()
+
+
+def test_a_restart_does_not_resume_silent_frames_for_an_off_camera() -> None:
+    """A new process loses the in-memory pause. The stored off state still holds.
+
+    This is the production trace: Sensore Camera kept sending follow.sent to
+    Condizionatore Camera after the unit was already off.
+    """
+    database, _warm, _off = _seed()
+    engine, sender = _engine(database)
+    profile = _camera_profile(database, engine, power="on")
+    engine.activate(profile.id, NOW)
+    _reading(database, 20.2, NOW + timedelta(seconds=50))
+    engine.tick(NOW + timedelta(seconds=60))
+    assert any(_midea_silent(frame) for _device, frame in sender.sent)
+
+    _set_power(database, "off")
+    _reading(database, 18.6, NOW + timedelta(minutes=20))
+    restarted, again = _engine(database)
+    for minutes in (21, 25, 40):
+        restarted.tick(NOW + timedelta(minutes=minutes))
+
+    assert not any(_midea_silent(frame) for _device, frame in again.sent)
+    assert restarted.status()[0].health == "off"
+    assert restarted.status()[0].detail == "quiet"
+    database.close()
+
+
+def test_an_off_camera_does_not_stop_sala_from_sending_its_silent_frame() -> None:
+    database, _warm, _off = _seed()
+    database.add_device(_device("camera-device", "aa:bb:cc:dd:ee:03"))
+    database.add_sensor(
+        Sensor(id="camera", name="Sensore camera", adapter_type="manual", config={})
+    )
+    database.add_remote(
+        Remote(
+            id="camera-ac",
+            device_id="camera-device",
+            name="Condizionatore camera",
+            icon="climate",
+            sort_order=0,
+            sensor_id="camera",
+            power="off",
+        )
+    )
+    _set_power(database, "on", sensor_id="room")
+    engine, sender = _engine(database)
+    codec = engine.add_codec(
+        name="Midea",
+        type="protocol",
+        config={"protocol": "midea_follow_me", "tail_byte": 0x6E},
+    )
+    _reading(database, 21.2, NOW)
+    _reading(database, 18.4, NOW, "camera")
+    sala = engine.add_profile(
+        name="Segui Sala",
+        device_id="room-device",
+        sensor_id="room",
+        codec_id=codec.id,
+        interval_seconds=60,
+        mode="live",
+        enabled=True,
+        remote_id="remote",
+    )
+    camera = engine.add_profile(
+        name="Segui Camera",
+        device_id="camera-device",
+        sensor_id="camera",
+        codec_id=codec.id,
+        interval_seconds=60,
+        mode="live",
+        enabled=True,
+        remote_id="camera-ac",
+    )
+
+    engine.activate(sala.id, NOW)
+    engine.activate(camera.id, NOW)
+    _reading(database, 21.6, NOW + timedelta(seconds=50))
+    _reading(database, 18.8, NOW + timedelta(seconds=50), "camera")
+    engine.tick(NOW + timedelta(seconds=60))
+
+    sala_frames = [frame for device_id, frame in sender.sent if device_id == "room-device"]
+    camera_frames = [frame for device_id, frame in sender.sent if device_id == "camera-device"]
+    assert any(_midea_silent(frame) for frame in sala_frames)
+    assert not any(_midea_silent(frame) for frame in camera_frames)
+    health = {item.profile_id: item.health for item in engine.status()}
+    assert health[sala.id] == "ok"
+    assert health[camera.id] == "off"
+    database.close()
+
+
+def test_the_sensor_link_blocks_a_silent_frame_when_that_conditioner_is_off() -> None:
+    """A profile without remote_id still belongs to the conditioner that wears its sensor."""
+    database, warm, _off = _seed()
+    database.add_sensor(
+        Sensor(id="camera", name="Sensore camera", adapter_type="manual", config={})
+    )
+    database.add_remote(
+        Remote(
+            id="camera-ac",
+            device_id="room-device",
+            name="Condizionatore camera",
+            icon="climate",
+            sort_order=1,
+            sensor_id="camera",
+            power="off",
+        )
+    )
+    engine, sender = _engine(database)
+    codec = engine.add_codec(
+        name="Tabella",
+        type="lookup_table",
+        config={"rows": [{"temperature_c": 18, "frame_hex": frame_to_hex(warm)}]},
+    )
+    _reading(database, 18.2, NOW, "camera")
+    engine.add_profile(
+        name="Segui camera",
+        device_id="room-device",
+        sensor_id="camera",
+        codec_id=codec.id,
+        mode="live",
+        enabled=True,
+    )
+
+    engine.tick(NOW)
+
+    assert sender.sent == []
+    assert engine.planned == []
+    assert engine.status()[0].health == "off"
+    database.close()
+
+
+def test_a_lookup_frame_is_withheld_when_the_conditioner_is_off() -> None:
+    database, warm, _off = _seed()
+    _set_power(database, "off", sensor_id="room")
+    engine, sender = _engine(database)
+    codec = engine.add_codec(
+        name="Tabella",
+        type="lookup_table",
+        config={"rows": [{"temperature_c": 21, "frame_hex": frame_to_hex(warm)}]},
+    )
+    _reading(database, 21.1, NOW)
+    engine.add_profile(
+        name="Segui Camera",
+        device_id="room-device",
+        sensor_id="room",
+        codec_id=codec.id,
+        mode="live",
+        enabled=True,
+        remote_id="remote",
+    )
+
+    engine.tick(NOW)
+    engine.tick(NOW + timedelta(seconds=60))
+
+    assert sender.sent == []
+    assert engine.planned == []
+    assert engine.status()[0].detail == "quiet"
+    database.close()
+
+
+def test_a_dry_run_does_not_plan_a_silent_frame_when_the_conditioner_is_off() -> None:
+    database, warm, _off = _seed()
+    _set_power(database, "off", sensor_id="room")
+    engine, sender = _engine(database)
+    codec = engine.add_codec(
+        name="Tabella",
+        type="lookup_table",
+        config={"rows": [{"temperature_c": 21, "frame_hex": frame_to_hex(warm)}]},
+    )
+    _reading(database, 21, NOW)
+    engine.add_profile(
+        name="Segui Camera",
+        device_id="room-device",
+        sensor_id="room",
+        codec_id=codec.id,
+        mode="dry_run",
+        enabled=True,
+        remote_id="remote",
+    )
+
+    engine.tick(NOW)
+
+    assert sender.sent == []
+    assert engine.planned == []
     database.close()
 
 
