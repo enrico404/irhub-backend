@@ -1,3 +1,4 @@
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -115,6 +116,9 @@ class Scheduler:
         self._step_temperature = step_temperature
         self._activate = activate
         self._events = events
+        # A tick sends infrared and only then records the slot. A save that rewrites
+        # the times in the middle of that send used to drop the slot and fire again.
+        self._gate = threading.Lock()
 
     def add_routine(
         self,
@@ -137,8 +141,9 @@ class Scheduler:
             recover_within_minutes=recover_within_minutes,
             created_at=now,
         )
-        self._database.add_routine(routine)
-        self._append_triggers(routine.id, triggers)
+        with self._gate, self._database.transaction():
+            self._database.add_routine(routine)
+            self._append_triggers(routine.id, triggers)
         return routine
 
     def update_routine(
@@ -152,48 +157,52 @@ class Scheduler:
         triggers: Sequence[TriggerDraft],
     ) -> Routine:
         """Rewrite a routine in place, keeping its id, enabled flag, and history."""
-        current = self._require(routine_id)
         self._validate(triggers)
-        updated = Routine(
-            id=current.id,
-            name=name,
-            enabled=current.enabled,
-            timezone=timezone,
-            missed_policy=missed_policy,
-            recover_within_minutes=recover_within_minutes,
-            created_at=current.created_at,
-        )
-        self._database.update_routine(updated)
-        # Slots cascade away with the triggers: carry them over by time, not by id.
-        carried = self._slots_by_trigger_time(current.id)
-        self._database.delete_triggers(current.id)
-        self._append_triggers(current.id, triggers)
-        self._restore_slots(current.id, carried)
+        with self._gate:
+            current = self._require(routine_id)
+            updated = Routine(
+                id=current.id,
+                name=name,
+                enabled=current.enabled,
+                timezone=timezone,
+                missed_policy=missed_policy,
+                recover_within_minutes=recover_within_minutes,
+                created_at=current.created_at,
+            )
+            with self._database.transaction():
+                self._database.update_routine(updated)
+                # Slots cascade away with the triggers: carry them over by time, not by id.
+                carried = self._slots_by_trigger_time(current.id)
+                self._database.delete_triggers(current.id)
+                self._append_triggers(current.id, triggers)
+                self._restore_slots(current.id, carried)
         return updated
 
-    def _slots_by_trigger_time(
-        self, routine_id: str
-    ) -> dict[tuple[int, int, tuple[int, ...]], dict[str, str]]:
-        """Slots already decided, keyed by the time they belong to.
+    def _slots_by_trigger_time(self, routine_id: str) -> dict[tuple[int, int], dict[str, str]]:
+        """Slots already decided, keyed by the clock time they belong to.
 
-        Rewriting a routine used to renumber its triggers, so an edit at 12:22 made the
-        12:18 occurrence run a second time. The time is what identifies an occurrence,
-        not the trigger id.
+        The weekday set is not part of the key: widening Monday-Friday to include
+        Saturday must not replay today's 08:00. Rewriting a routine used to
+        renumber its triggers, so an edit at 12:22 made the 12:18 occurrence run
+        a second time. The time is what identifies an occurrence, not the trigger id.
+        Two triggers that share a clock time keep both of their slots.
         """
-        kept: dict[tuple[int, int, tuple[int, ...]], dict[str, str]] = {}
+        kept: dict[tuple[int, int], dict[str, str]] = {}
         for trigger in self._database.list_triggers(routine_id):
-            key = (trigger.hour, trigger.minute, tuple(trigger.weekdays))
-            kept[key] = self._database.list_slots(trigger.id)
+            key = (trigger.hour, trigger.minute)
+            kept.setdefault(key, {}).update(self._database.list_slots(trigger.id))
         return kept
 
     def _restore_slots(
         self,
         routine_id: str,
-        carried: dict[tuple[int, int, tuple[int, ...]], dict[str, str]],
+        carried: dict[tuple[int, int], dict[str, str]],
     ) -> None:
         for trigger in self._database.list_triggers(routine_id):
-            key = (trigger.hour, trigger.minute, tuple(trigger.weekdays))
+            key = (trigger.hour, trigger.minute)
             for local_date, outcome in carried.get(key, {}).items():
+                if date.fromisoformat(local_date).weekday() not in trigger.weekdays:
+                    continue
                 self._database.put_slot(routine_id, trigger.id, local_date, outcome)
 
     def _append_triggers(self, routine_id: str, triggers: Sequence[TriggerDraft]) -> None:
@@ -260,22 +269,24 @@ class Scheduler:
         return self._database.list_runs(routine_id)
 
     def delete_routine(self, routine_id: str) -> None:
-        self._require(routine_id)
-        self._database.delete_routine(routine_id)
+        with self._gate:
+            self._require(routine_id)
+            self._database.delete_routine(routine_id)
 
     def set_enabled(self, routine_id: str, enabled: bool) -> Routine:
-        routine = self._require(routine_id)
-        updated = Routine(
-            id=routine.id,
-            name=routine.name,
-            enabled=enabled,
-            timezone=routine.timezone,
-            missed_policy=routine.missed_policy,
-            recover_within_minutes=routine.recover_within_minutes,
-            created_at=routine.created_at,
-        )
-        self._database.update_routine(updated)
-        return updated
+        with self._gate:
+            routine = self._require(routine_id)
+            updated = Routine(
+                id=routine.id,
+                name=routine.name,
+                enabled=enabled,
+                timezone=routine.timezone,
+                missed_policy=routine.missed_policy,
+                recover_within_minutes=routine.recover_within_minutes,
+                created_at=routine.created_at,
+            )
+            self._database.update_routine(updated)
+            return updated
 
     def next_run(self, routine: Routine, *, now: datetime | None = None) -> datetime | None:
         """The next moment this routine will fire, in UTC, or None if it is off."""
@@ -333,12 +344,23 @@ class Scheduler:
         checked_remotes: set[str] = set()
         checked_buttons: set[tuple[str, str]] = set()
         for trigger in triggers:
+            self._prove_trigger(trigger)
             if not trigger.steps:
                 raise ValidationError(
                     "errors.routine.time_steps",
                     "Every time needs at least one action",
                 )
+            commanded: list[str] = []
+            follows: list[str] = []
             for step in trigger.steps:
+                if step.type == "send_code":
+                    code = self._database.get_code(str(step.params["code_id"]))
+                    if code is not None:
+                        commanded.append(code.remote_id)
+                if step.type in {"send_code_name", "climate_temp", "climate_step"}:
+                    commanded.append(str(step.params["remote_id"]))
+                if step.type in {"follow_me_enable", "follow_me_disable"}:
+                    follows.append(str(step.params["profile_id"]))
                 if step.type == "send_code_name":
                     remote_id = str(step.params["remote_id"])
                     name = str(step.params["name"])
@@ -363,6 +385,57 @@ class Scheduler:
                     checked_remotes.add(remote_id)
                     self._require_remote(remote_id)
                     self._require_midea(remote_id)
+            for profile_id in follows:
+                self._require_same_room(profile_id, commanded)
+
+    def _prove_trigger(self, trigger: TriggerDraft) -> None:
+        """Reject a time the records themselves would refuse, before any write.
+
+        Saving used to insert the routine and delete the old steps first, so a
+        temperature of 20.5 left an empty routine that later reported success
+        without sending anything.
+        """
+        RoutineTrigger(
+            id="check",
+            routine_id="check",
+            type="time",
+            weekdays=tuple(trigger.weekdays),
+            hour=trigger.hour,
+            minute=trigger.minute,
+        )
+        for position, step in enumerate(trigger.steps):
+            RoutineStep(
+                id=f"check-{position}",
+                trigger_id="check",
+                position=position,
+                type=step.type,
+                params=dict(step.params),
+            )
+
+    def _require_same_room(self, profile_id: str, remote_ids: Sequence[str]) -> None:
+        """A time that commands one air conditioner cannot follow a different one.
+
+        Two rooms on two Broadlinks must stay apart. A Follow Me profile with no
+        saved remote may still follow the only climate on its own Broadlink.
+        """
+        if not remote_ids:
+            return
+        profile = self._database.get_profile(profile_id)
+        if profile is None:
+            raise ValidationError(
+                "errors.follow_me.missing",
+                "The Follow Me profile does not exist",
+            )
+        for remote_id in remote_ids:
+            remote = self._require_remote(remote_id)
+            same_device = remote.device_id == profile.device_id
+            same_remote = profile.remote_id is None or profile.remote_id == remote.id
+            if same_device and same_remote:
+                return
+        raise ValidationError(
+            "errors.routine.room",
+            "Follow Me has to stay on the air conditioner commanded at this time",
+        )
 
     def _require_remote(self, remote_id: str) -> Remote:
         remote = self._database.get_remote(remote_id)
@@ -387,6 +460,10 @@ class Scheduler:
         )
 
     def tick(self, now: datetime | None = None) -> list[RoutineRun]:
+        with self._gate:
+            return self._tick(now)
+
+    def _tick(self, now: datetime | None) -> list[RoutineRun]:
         moment = self._clock.now() if now is None else now
         if moment.tzinfo is None:
             moment = moment.replace(tzinfo=UTC)
@@ -514,10 +591,13 @@ class Scheduler:
             return
         profile_id = str(step.params["profile_id"])
         if step.type == "follow_me_enable":
+            current = self._database.get_profile(profile_id)
+            was_on = current is not None and current.enabled
             self._enable(profile_id)
+            if not was_on:
+                enabled_now.append(profile_id)
             if self._activate is not None:
                 self._activate(profile_id)
-            enabled_now.append(profile_id)
             return
         self._disable(profile_id)
         if profile_id in enabled_now:

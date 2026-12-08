@@ -138,6 +138,21 @@ class FollowMeEngine:
     def list_profiles(self) -> list[FollowMeProfile]:
         return self._database.list_profiles()
 
+    def engage(self, profile_id: str) -> FollowMeProfile:
+        """Turn this profile on for a schedule.
+
+        The schedule already chose this room. Another profile left running on the
+        same Broadlink steps aside, instead of failing after the temperature frame
+        has gone out. A profile on the other Broadlink is left alone.
+        """
+        profile = self._require(profile_id)
+        for other in self._database.list_profiles():
+            if other.id != profile.id and other.device_id == profile.device_id and other.enabled:
+                self.set_enabled(other.id, False)
+        if profile.enabled:
+            return self._require(profile.id)
+        return self.set_enabled(profile.id, True)
+
     def set_enabled(self, profile_id: str, enabled: bool) -> FollowMeProfile:
         profile = self._require(profile_id)
         if enabled:

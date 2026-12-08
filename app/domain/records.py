@@ -49,7 +49,7 @@ _STEP_FIELDS = {
     "follow_me_enable": "profile_id",
     "follow_me_disable": "profile_id",
 }
-_TEMPERATURES = frozenset(range(16, 31))
+_TEMPERATURES = frozenset(range(17, 31))
 
 
 def _fail(key: str, message: str) -> ValidationError:
@@ -155,6 +155,7 @@ class Remote:
         sensor_id: str | None = None,
         target_c: int = 22,
         fan_level: str = "auto",
+        power: str = "unknown",
     ) -> None:
         self.id = _identifier(id)
         self.device_id = _identifier(device_id)
@@ -170,6 +171,9 @@ class Remote:
         if fan_level not in {"auto", "1", "2", "3"}:
             raise _fail("errors.remote.fan", "Fan level must be auto, 1, 2, or 3")
         self.fan_level = fan_level
+        if power not in {"on", "off", "unknown"}:
+            raise _fail("errors.remote.power", "Power must be on, off, or unknown")
+        self.power = power
 
 
 class Code:
@@ -454,9 +458,18 @@ def _step_params(step_type: str, params: Mapping[str, object]) -> dict[str, obje
         if set(params) != {"remote_id", "temperature_c"}:
             raise _fail("errors.step.params", "Step parameters do not match the step type")
         temperature = params["temperature_c"]
-        if type_of(temperature) is not int or temperature not in _TEMPERATURES:
+        if type_of(temperature) is not int:
             raise _fail(
-                "errors.step.params", "The temperature must be a whole number from 16 to 30"
+                "errors.step.params", "The temperature must be a whole number from 17 to 30"
+            )
+        # An earlier form offered 16. Midea cannot send it, and refusing the row
+        # on read blanks the whole routines screen. 17 is the nearest degree that
+        # can actually go out.
+        if temperature == 16:
+            temperature = 17
+        if temperature not in _TEMPERATURES:
+            raise _fail(
+                "errors.step.params", "The temperature must be a whole number from 17 to 30"
             )
         return {"remote_id": _step_reference(params["remote_id"]), "temperature_c": temperature}
     if step_type == "climate_step":

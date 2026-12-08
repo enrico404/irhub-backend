@@ -1,0 +1,1 @@
+ALTER TABLE remotes ADD COLUMN power TEXT NOT NULL DEFAULT 'unknown';

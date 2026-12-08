@@ -1,6 +1,8 @@
 import json
 import sqlite3
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import cast
@@ -48,6 +50,7 @@ class Database:
         if path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
+        self._txn = threading.local()
         self._connection = sqlite3.connect(path, check_same_thread=False)
         self._connection.row_factory = sqlite3.Row
         self._connection.execute("PRAGMA foreign_keys = ON")
@@ -147,9 +150,9 @@ class Database:
         self._execute(
             """
             INSERT INTO remotes (
-                id, device_id, name, icon, sort_order, sensor_id, target_c, fan_level
+                id, device_id, name, icon, sort_order, sensor_id, target_c, fan_level, power
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 remote.id,
@@ -160,6 +163,7 @@ class Database:
                 remote.sensor_id,
                 remote.target_c,
                 remote.fan_level,
+                remote.power,
             ),
         )
 
@@ -179,7 +183,7 @@ class Database:
             """
             UPDATE remotes
             SET name = ?, icon = ?, sort_order = ?, sensor_id = ?, target_c = ?,
-                fan_level = ?
+                fan_level = ?, power = ?
             WHERE id = ?
             """,
             (
@@ -189,6 +193,7 @@ class Database:
                 remote.sensor_id,
                 remote.target_c,
                 remote.fan_level,
+                remote.power,
                 remote.id,
             ),
         )
@@ -547,21 +552,55 @@ class Database:
             self._connection.commit()
             return int(cursor.rowcount)
 
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Run several writes as one commit.
+
+        A routine rewrite deletes its times and inserts the new ones. Committed
+        one statement at a time, a tick or a refresh in that gap saw a routine
+        with no actions, and the slot for a command already sent was lost.
+        """
+        if getattr(self._txn, "open", False):
+            yield
+            return
+        with self._lock:
+            self._txn.open = True
+            try:
+                yield
+                self._connection.commit()
+            except BaseException:
+                self._connection.rollback()
+                raise
+            finally:
+                self._txn.open = False
+
+    def _in_transaction(self) -> bool:
+        return bool(getattr(self._txn, "open", False))
+
     def _execute(self, sql: str, params: tuple[object, ...]) -> None:
+        if self._in_transaction():
+            self._connection.execute(sql, params)
+            return
         with self._lock:
             self._connection.execute(sql, params)
             self._connection.commit()
 
     def _one(self, sql: str, params: tuple[object, ...]) -> sqlite3.Row | None:
-        with self._lock:
+        if self._in_transaction():
             row = self._connection.execute(sql, params).fetchone()
+        else:
+            with self._lock:
+                row = self._connection.execute(sql, params).fetchone()
         if row is None:
             return None
         return cast("sqlite3.Row", row)
 
     def _all(self, sql: str, params: tuple[object, ...] = ()) -> list[sqlite3.Row]:
-        with self._lock:
+        if self._in_transaction():
             rows = self._connection.execute(sql, params).fetchall()
+        else:
+            with self._lock:
+                rows = self._connection.execute(sql, params).fetchall()
         return [cast("sqlite3.Row", row) for row in rows]
 
 
@@ -590,6 +629,7 @@ def _remote(row: sqlite3.Row) -> Remote:
         sensor_id=row["sensor_id"] if "sensor_id" in keys else None,
         target_c=row["target_c"] if "target_c" in keys else 22,
         fan_level=row["fan_level"] if "fan_level" in keys else "auto",
+        power=row["power"] if "power" in keys else "unknown",
     )
 
 

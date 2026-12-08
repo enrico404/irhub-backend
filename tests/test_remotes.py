@@ -546,6 +546,34 @@ def test_setting_a_temperature_keeps_follow_me_silent() -> None:
 
     assert len(driver.sent) == 1
     assert rearmed == []
+    assert service.update_remote(remote_id).power == "on"
+    database.close()
+
+
+def test_the_climate_remembers_on_and_off() -> None:
+    database, _driver, service, device_id, remote_id = _world()
+    service.import_codes(
+        remote_id,
+        [
+            ImportedCode(name="power", frame_hex=frame_to_hex(_midea(22))),
+            ImportedCode(name="off", frame_hex=frame_to_hex(_midea(22))),
+            ImportedCode(name="swing", frame_hex=frame_to_hex(_midea(22))),
+        ],
+    )
+    assert service.update_remote(remote_id).power == "unknown"
+
+    service.send_code_by_name(remote_id, "off")
+    assert service.update_remote(remote_id).power == "off"
+    service.send_midea_temperature(remote_id, 20)
+    assert service.update_remote(remote_id).power == "on"
+    service.send_code_by_name(remote_id, "swing")
+    assert service.update_remote(remote_id).power == "on"
+    service.send_code_by_name(remote_id, "off")
+    assert service.update_remote(remote_id).power == "off"
+    service.send_raw(device_id, frame_to_hex(_midea(21)), remote_id=remote_id, name="clima 21")
+    remembered = service.update_remote(remote_id)
+    assert remembered.power == "on"
+    assert remembered.target_c == 22
     database.close()
 
 

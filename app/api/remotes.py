@@ -24,6 +24,7 @@ class RemoteResponse(BaseModel):
     sensor_id: str | None = None
     target_c: int = 22
     fan_level: str = "auto"
+    power: str = "unknown"
 
 
 class RemoteUpdateRequest(BaseModel):
@@ -90,6 +91,7 @@ def _remote(remote: Remote) -> RemoteResponse:
         sensor_id=remote.sensor_id,
         target_c=remote.target_c,
         fan_level=remote.fan_level,
+        power=remote.power,
     )
 
 

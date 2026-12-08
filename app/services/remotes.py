@@ -113,6 +113,7 @@ class RemoteService:
         clear_sensor: bool = False,
         target_c: int | None = None,
         fan_level: str | None = None,
+        power: str | None = None,
     ) -> Remote:
         current = self._require_remote(remote_id)
         if sensor_id is not None and self._database.get_sensor(sensor_id) is None:
@@ -129,6 +130,7 @@ class RemoteService:
             sensor_id=next_sensor,
             target_c=current.target_c if target_c is None else target_c,
             fan_level=current.fan_level if fan_level is None else fan_level,
+            power=current.power if power is None else power,
         )
         self._database.update_remote(updated)
         return updated
@@ -263,7 +265,7 @@ class RemoteService:
         )
         # Record where the air conditioner is now, so the Clima screen reads it back and
         # the next relative step starts from the truth instead of the learned button.
-        self.update_remote(remote.id, target_c=temperature_c)
+        self.update_remote(remote.id, target_c=temperature_c, power="on")
         # Setting a temperature is not a power on: Follow Me keeps sending only
         # its silent frame instead of restarting with the activation beep.
 
@@ -339,8 +341,10 @@ class RemoteService:
             if level is not None:
                 self.update_remote(remote.id, fan_level=level)
         if _turns_the_ac_off(code):
+            self.update_remote(remote.id, power="off")
             self._notify_power_off(remote.id)
-        elif self._on_power is not None and _turns_the_ac_on(code, packet):
+        elif _turns_the_ac_on(code, packet):
+            self.update_remote(remote.id, power="on")
             self._notify_power(remote.id)
 
     def _fan_button_frame(self, remote: Remote, packet: bytes) -> bytes:
@@ -382,8 +386,10 @@ class RemoteService:
             self._emit(self._send_event("send.failed", device.id, remote, label, failed=True))
             raise
         self._emit(self._send_event("send.ok", device.id, remote, label, failed=False))
-        # A raw frame carries no button name, so it can never be a power on:
-        # the display arrows and the temperature steps must not re-arm Follow Me.
+        # The climate arrows send a power-on frame. Remember that the unit is on,
+        # but do not re-arm Follow Me: that would beep and reset the fan.
+        if remote is not None and is_midea_active_frame(packet):
+            self.update_remote(remote.id, power="on")
 
     def _remote_on_device(self, remote_id: str, device_id: str) -> Remote:
         remote = self._require_remote(remote_id)

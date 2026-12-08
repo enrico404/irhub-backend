@@ -126,7 +126,7 @@ def create_app(
     )
 
     def enable_profile(profile_id: str) -> None:
-        engine.set_enabled(profile_id, True)
+        engine.engage(profile_id)
 
     def disable_profile(profile_id: str) -> None:
         engine.set_enabled(profile_id, False)

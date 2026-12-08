@@ -209,6 +209,18 @@ def test_a_climate_step_only_accepts_a_degree_it_can_send(temperature: object) -
         )
 
 
+def test_a_stored_16_degree_step_loads_as_the_nearest_sendable_degree() -> None:
+    step = RoutineStep(
+        id="step-1",
+        trigger_id="trg-1",
+        position=0,
+        type="climate_temp",
+        params={"remote_id": "rem-1", "temperature_c": 16},
+    )
+
+    assert step.params["temperature_c"] == 17
+
+
 def test_a_named_code_step_needs_a_remote_and_a_name() -> None:
     with pytest.raises(ValidationError):
         RoutineStep(
